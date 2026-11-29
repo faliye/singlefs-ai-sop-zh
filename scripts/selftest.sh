@@ -22,6 +22,10 @@ preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fixtures_directory="$SCRIPTS/fixtures"
 temporary_directory="$(mktemp -d)"; trap 'rm -rf "$temporary_directory"' EXIT
+# 钩子自证的缓存：开头放后台预热，后面 hooks-registered 的几十个用例回放它，不再各自重跑全部钩子的自证。
+export HOOKS_REGISTERED_SELFTEST_CACHE="$temporary_directory/hooks-selftest-cache"
+bash "$(dirname "${BASH_SOURCE[0]}")/hooks-registered.sh" --prime-selftest-cache > /dev/null 2>&1 &
+hook_cache_prime_pid=$!
 # 样本仓不受用户全局 git 配置影响：`commit.gpgsign=true` 之类会让第一个样本仓就建不起来，set -e 把整个自证带走，
 # 打出来是「判错 0 条」加一行 git 的报错，看着不像自证失败。
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -88,7 +92,7 @@ run_fixture() { # run_fixture <标签> <样本目录> <命令...>（命令自行
 # 退出码一律走 .exit-code 文件：不带参数的 wait 恒返回 0，后台体是子 shell、赋值传不回来，两样都会把红样本变成绿的
 # （rules/command-safety.md「并行不许把失败吃掉」）。
 SELFTEST_JOBS="${SELFTEST_JOBS:-$(nproc 2>/dev/null || echo 4)}"
-spawned_labels=(); spawned_fixture_directories=(); in_flight_job_count=0
+spawned_labels=(); spawned_fixture_directories=(); fixture_pids=(); fixture_reaped=0
 fixture_output_path() { printf '%s/%s.out' "$temporary_directory" "$(printf '%s' "$1" | tr '/ ' '__')"; }
 
 spawn_fixture() { # spawn_fixture <标签> <样本目录> <命令...>（命令自行引用样本目录）
@@ -104,14 +108,18 @@ spawn_fixture() { # spawn_fixture <标签> <样本目录> <命令...>（命令�
     if timeout "${SELFTEST_TIMEOUT:-60}" env -u GATE_BASE -u GATE_STAGED_FROM -u GATE_DIFF_BASE -u GATE_STAGED_TREE "$@" > "$output_file" 2>&1
     then fixture_exit_code=0; else fixture_exit_code=$?; fi
     echo "$fixture_exit_code" > "$output_file.exit-code" ) &
-  in_flight_job_count=$((in_flight_job_count+1))
-  # 在手的作业到上限就先收一个。`wait -n` 拿回来的是样本自己的退出码，红样本本来就非 0，
-  # 不加 `|| true` 的话 set -e 会在第一个红样本上把整个自证带走。
-  while [[ $in_flight_job_count -ge $SELFTEST_JOBS ]]; do wait -n || true; in_flight_job_count=$((in_flight_job_count-1)); done
+  fixture_pids+=($!)
+  # 在手的作业到上限就先等最早派出的那一个。只等自己的 pid：不带 pid 的 wait -n 会被别的后台作业（钩子自证缓存的预热）抢走一次，
+  # 计数就比实际少，collect 时样本还没跑完。红样本本来就非 0，不加 `|| true` 的话 set -e 会在第一个红样本上把整个自证带走。
+  while [[ $((${#fixture_pids[@]}-fixture_reaped)) -ge $SELFTEST_JOBS ]]; do
+    wait "${fixture_pids[$fixture_reaped]}" || true; fixture_reaped=$((fixture_reaped+1))
+  done
 }
 
 collect_fixtures() { # 等这一批跑完，按派活顺序逐个判
-  while [[ $in_flight_job_count -gt 0 ]]; do wait -n || true; in_flight_job_count=$((in_flight_job_count-1)); done
+  local fixture_pid
+  for fixture_pid in "${fixture_pids[@]:$fixture_reaped}"; do wait "$fixture_pid" || true; done
+  fixture_pids=(); fixture_reaped=0
   local spawn_index label fixture_directory output_file exit_code expected_exit_code wanted_fragment; local wanted_fragments
   for spawn_index in "${!spawned_labels[@]}"; do
     label="${spawned_labels[$spawn_index]}"; fixture_directory="${spawned_fixture_directories[$spawn_index]}"
@@ -147,6 +155,17 @@ collect_fixtures() { # 等这一批跑完，按派活顺序逐个判
 }
 
 # ── 脚本化用例跑法 ──────────────────────────────────────
+# 默认串行、跑完当场判。把 scripted_defer 设成 1 之后（gate 判决逻辑那一节），用例按下面的规矩改成「先派、后判」：
+# - 每条用例的命令里引用了 $temporary_directory 下的哪些目录，都从命令行里读出来；这些目录只有这一条用例用，就丢到后台跑；
+#   有别的用例也用同一个目录的（它们的先后次序是用例本身的一部分），按 scripted_shared_directories 里列的名字，在前台串行跑。
+# - 判定仍按派活的顺序、在 collect_scripted 里逐条做，输出顺序与串行时相同。
+# - 丢到后台的用例，目录名不许再出现在后面的用例里：出现了就红，要么列进 scripted_shared_directories，要么给用例各自的目录。
+scripted_defer=0
+scripted_shared_directories=" gate-in-worktree gate-not-run-side-channel gate-self-not-run gate-staged gate-staged-given-tree gate-temporary-clean gate-temporary-scene gate-wrap "
+scripted_queue_names=(); scripted_queue_expected=(); scripted_queue_fragments=()
+scripted_async_directories=" "
+scripted_pids=(); scripted_reaped=0
+scripted_unit_separator=$'\x1f'
 run_scripted() { # run_scripted <名> <期望exit> <want...> -- <命令...>
   local case_name="$1" expected_exit_code="$2"; shift 2
   local wanted_fragments=()
@@ -154,9 +173,70 @@ run_scripted() { # run_scripted <名> <期望exit> <want...> -- <命令...>
   shift
   local output_file="$temporary_directory/$(printf '%s' "$case_name" | tr '/ ' '__').out"
   local exit_code=0
+  if [[ $scripted_defer == 1 ]]; then
+    # 命令里每处 $temporary_directory/<目录> 的第一段目录名
+    local joined_arguments="$*" rest directory_name used_directories=" " run_in_background=1
+    rest="$joined_arguments"
+    while [[ "$rest" == *"$temporary_directory/"* ]]; do
+      rest="${rest#*"$temporary_directory"/}"; directory_name="${rest%%[/ ]*}"
+      used_directories+="$directory_name "
+      if [[ "$scripted_async_directories" == *" $directory_name "* ]]; then
+        bad "$case_name 用的目录 $directory_name 已经有一条丢到后台跑的用例在用了"
+        howto "两条用例共用一个目录时，把目录名列进 selftest.sh 的 scripted_shared_directories（按先后串行跑）；或者给各自一个目录。"
+        case_count=$((case_count+1)); failed_case_count=$((failed_case_count+1)); return 0
+      fi
+      [[ "$scripted_shared_directories" != *" $directory_name "* ]] || run_in_background=0
+    done
+    [[ "$used_directories" != " " ]] || run_in_background=0
+    scripted_queue_names+=("$case_name"); scripted_queue_expected+=("$expected_exit_code")
+    scripted_queue_fragments+=("$(IFS="$scripted_unit_separator"; printf '%s' "${wanted_fragments[*]-}")")
+    rm -f "$output_file" "$output_file.exit-code"
+    if [[ $run_in_background == 1 ]]; then
+      scripted_async_directories+="${used_directories# } "
+      ( job_exit_code=0
+        if timeout "${SELFTEST_TIMEOUT:-60}" env -u GATE_BASE -u GATE_STAGED_FROM -u GATE_DIFF_BASE -u GATE_STAGED_TREE "$@" > "$output_file" 2>&1
+        then job_exit_code=0; else job_exit_code=$?; fi
+        echo "$job_exit_code" > "$output_file.exit-code" ) &
+      scripted_pids+=($!)
+      # 在手的到上限就先等最早派出的那一个；只等自己的 pid，不碰别的后台作业（不带 pid 的 wait -n 会被它们抢走）。
+      while [[ $((${#scripted_pids[@]}-scripted_reaped)) -ge $SELFTEST_JOBS ]]; do
+        wait "${scripted_pids[$scripted_reaped]}" || true; scripted_reaped=$((scripted_reaped+1))
+      done
+    else
+      set +e; timeout "${SELFTEST_TIMEOUT:-60}" env -u GATE_BASE -u GATE_STAGED_FROM -u GATE_DIFF_BASE -u GATE_STAGED_TREE "$@" > "$output_file" 2>&1; exit_code=$?; set -e
+      echo "$exit_code" > "$output_file.exit-code"
+    fi
+    return 0
+  fi
   set +e; timeout "${SELFTEST_TIMEOUT:-60}" env -u GATE_BASE -u GATE_STAGED_FROM -u GATE_DIFF_BASE -u GATE_STAGED_TREE "$@" > "$output_file" 2>&1; exit_code=$?; set -e
   [[ $exit_code == 124 ]] && say "        （超时 ${SELFTEST_TIMEOUT:-60}s，按判错记）"
   judge "$case_name" "$expected_exit_code" "$exit_code" "$output_file" ${wanted_fragments[@]+"${wanted_fragments[@]}"}
+}
+
+collect_scripted() { # 等后台的用例跑完，按派活顺序逐条判，然后切回串行
+  local scripted_pid
+  for scripted_pid in "${scripted_pids[@]:$scripted_reaped}"; do wait "$scripted_pid" || true; done
+  scripted_pids=(); scripted_reaped=0
+  local queue_index case_name output_file exit_code wanted_fragments
+  for queue_index in "${!scripted_queue_names[@]}"; do
+    case_name="${scripted_queue_names[$queue_index]}"
+    output_file="$temporary_directory/$(printf '%s' "$case_name" | tr '/ ' '__').out"
+    # 派出去多少条就要收回来多少条：没跑完的没有退出码文件，缺了就判红。
+    if [[ ! -f "$output_file.exit-code" ]]; then
+      case_count=$((case_count+1)); failed_case_count=$((failed_case_count+1))
+      bad "$case_name 派出去了，却没有退出码文件"
+      howto "这一条的后台作业没跑完，或者被杀了——自证不许把它当通过。看它的输出： cat $output_file"
+      continue
+    fi
+    exit_code="$(cat "$output_file.exit-code")"
+    [[ $exit_code == 124 ]] && say "        （超时 ${SELFTEST_TIMEOUT:-60}s，按判错记）"
+    wanted_fragments=()
+    if [[ -n "${scripted_queue_fragments[$queue_index]}" ]]; then
+      IFS="$scripted_unit_separator" read -r -a wanted_fragments <<< "${scripted_queue_fragments[$queue_index]}"
+    fi
+    judge "$case_name" "${scripted_queue_expected[$queue_index]}" "$exit_code" "$output_file" ${wanted_fragments[@]+"${wanted_fragments[@]}"}
+  done
+  scripted_queue_names=(); scripted_queue_expected=(); scripted_queue_fragments=(); scripted_async_directories=" "; scripted_defer=0
 }
 
 # ════ doc-lint ═══════════════════════════════════════════
@@ -183,6 +263,8 @@ run_scripted "doc-lint/语言被覆盖时要自报" 0 "语言由 DOC_LINT_LANG �
 # 弄坏开关：规则清单的项目那一路只认副本时，开会话读一次登记的项目本地规则（样本 projreadoncelocal）被报成悬空。
 run_scripted "doc-lint/DOC_LINT_BREAK=read-once-copy-only 必须判红" 1 "CLAUDE.md 引用了副本里没有的规则：local.md" -- \
   env DOC_LINT_LANG=zh DOC_LINT_BREAK=read-once-copy-only bash "$SCRIPTS/doc-lint.sh" "$fixtures_directory/doc-lint/projreadoncelocal"
+run_scripted "doc-lint/DOC_LINT_BREAK=worker-exit 必须判红" 1 "并行判的" "个块没跑完" -- \
+  env DOC_LINT_LANG=zh DOC_LINT_BREAK=worker-exit bash "$SCRIPTS/doc-lint.sh" "$fixtures_directory/doc-lint/good"
 run_scripted "doc-lint/弄坏开关的值不认要拒绝" 1 "DOC_LINT_BREAK 的值不认" -- \
   env DOC_LINT_LANG=zh DOC_LINT_BREAK=no-such-switch bash "$SCRIPTS/doc-lint.sh" "$fixtures_directory/doc-lint/good"
 
@@ -401,6 +483,14 @@ run_scripted "message-target-guard/自证通过" 0 "message-target 自证：" --
   bash "$SCRIPTS/claude-hooks/message-target-guard.sh" --selftest
 run_scripted "message-target-guard/MESSAGE_TARGET_BREAK=dead-process-counts 必须判红" 1 "判错的样本：进程已经退出的会话拒绝（" -- \
   env MESSAGE_TARGET_BREAK=dead-process-counts bash "$SCRIPTS/claude-hooks/message-target-guard.sh" --selftest
+
+# ════ halt-registration（终止时撤下会话登记，醒来时挪回）═══════
+# 样本在 halt-registration.py 的 run_hook_cases 里；它的 --selftest 另逐个打开弄坏开关，核每个都红在点名的样本上。
+head1 "门禁自证：halt-registration 的判别力"
+run_scripted "halt-registration/自证通过" 0 "halt-registration 自证：" -- \
+  bash "$SCRIPTS/claude-hooks/halt-registration.sh" --selftest
+run_scripted "halt-registration/HALT_REGISTRATION_BREAK=peer-message-wakes 必须判红" 1 "判错的样本：别的会话的消息不挪回（" -- \
+  env HALT_REGISTRATION_BREAK=peer-message-wakes bash "$SCRIPTS/claude-hooks/halt-registration.sh" --selftest
 
 # ════ session-checks（会话启动与压缩之后的检测）═══════
 # 样本在 session-checks.py 的 run_selftest_cases 里；它的 --selftest 另逐个打开弄坏开关，核每个都红在点名的样本上。
@@ -819,6 +909,7 @@ run_scripted "install/包装说得清副本不在" 1 "找不到共享脚本" -- 
 # 改成把 gate.sh + lib.sh 拷进一个临时包，各子脚本换成**桩**（按参数决定退出码）。
 # 这样测的正是 run_stage 的记录、汇总的判读、以及最终退出码——与子脚本无关。
 head1 "门禁自证：gate.sh 判决逻辑的判别力"
+scripted_defer=1
 STUB_CONDITIONS='# admission: always 桩：selftest 里替真脚本占位，每次调都有意义
 # run-condition: none 桩：不碰任何环境'
 make_gate_package() { # make_gate_package <目录> [要让哪个桩失败]
@@ -1435,6 +1526,7 @@ printf -- '--all-features  # 样本：工作区里有、没进暂存区的特性
 run_scripted "gate/--staged 时 clippy 特性组合登记没进暂存区要判红" 1 "HEAD + 暂存区里没有它" "会退回默认的两趟特性组合" -- bash "$gate_scenario_directory/package/scripts/gate.sh" --staged "$gate_scenario_directory/project"
 
 # ════ changelog-lint ═════════════════════════════════════
+collect_scripted
 head1 "门禁自证：changelog-lint 的判别力"
 [[ -d "$fixtures_directory/changelog-lint" ]] || { bad "缺样本目录 $fixtures_directory/changelog-lint"
   howto "样本要随仓走。没有样本，下一个改 changelog-lint.sh 的人无从复跑。"; exit 1; }

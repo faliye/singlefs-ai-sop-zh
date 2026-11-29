@@ -3,6 +3,21 @@
 规则与门禁的版本历史。`CLAUDE.md` 与 `rules/*.md` 不留历史节（design-doc-discipline），
 历史一律记在这里；逐条改动细节见 `git log`，提交信息即变更说明。
 
+## 0.0.78 — 2026-11-30
+
+**终止的会话从别的会话的会话列表里撤下，用户直接输入时回到列表，由新钩子 `halt-registration.sh` 做；终止后收到别的会话的消息只回一句「已经终止，残留任务你接受」；doc-lint、hooks-registered 与 selftest 提速。**
+
+技能：
+- `skills/halt/SKILL.md`：第 2 步改成别的会话发来的消息只调一次 SendMessage 回「已经终止，残留任务你接受」，回复也只写这一句；子 agent、任务服务的消息与后台任务的完成通知回复只写这一句、不调工具；新加一节「会话列表」，指到 `halt-registration.sh`。
+
+脚本与门禁：
+- `halt-registration.py`（新）与 `claude-hooks/halt-registration.sh`（新）：挂 UserPromptSubmit 与 PreToolUse 的 Skill。调 halt 技能或敲 `/halt` 时，把这个会话在 `$CLAUDE_CONFIG_DIR/sessions` 里的登记挪进 `halted-sessions/` 留底；用户直接输入时挪回，别的会话的消息与任务通知不算；进程已退出、procStart 对不上、登记已被写回的只删留底。从不退 2。
+- `doc-lint.sh`：逐文件的判按字节数切块派活，并行数取 `nproc` 与 cgroup 的 CPU 配额里小的那个；一份文件只读一遍算出历史节、围栏、正文与日期行；日期检查的今天与下界只算一次；新加弄坏开关 `worker-exit`。
+- `lib.sh`：新加 `date_range_reason`，判日期范围不起进程。
+- `hooks-registered.sh`：`HOOKS_REGISTERED_SELFTEST_CACHE` 设了时钩子的自证按内容哈希缓存，`--prime-selftest-cache` 预热，只给 `selftest.sh` 用。
+- `selftest.sh`：并行样本只等自己起的 pid；gate 判决逻辑一节的用例先派后判，共用目录的按 `scripted_shared_directories` 串行；新加 halt-registration 的两条用例。`selftest-repository-gates.sh` 的样本 settings 补上 halt-registration 的注册。
+- `preflight-lint.py`：`break-switch-selftest.py` 的载入方名单补上 `halt-registration.py`。
+
 ## 0.0.77 — 2026-11-26
 
 **`doc-lint.sh` 在大 kb 上的全仓耗时从 616 秒降到 42 秒；行内反引号里的编号与简称里带别的编号两处误判修掉；压缩前后的会话检测补上压缩之前那一半。**

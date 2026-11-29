@@ -53,6 +53,15 @@
             "command": "bash \"$CLAUDE_PROJECT_DIR\"/scripts/claude-hooks/handback-scratch-check.sh"
           }
         ]
+      },
+      {
+        "matcher": "Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/scripts/claude-hooks/halt-registration.sh"
+          }
+        ]
       }
     ],
     "Stop": [
@@ -132,6 +141,10 @@
           {
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR\"/scripts/claude-hooks/session-number-title.sh"
+          },
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/scripts/claude-hooks/halt-registration.sh"
           }
         ]
       }

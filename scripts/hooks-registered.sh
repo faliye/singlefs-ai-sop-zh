@@ -19,6 +19,7 @@
 #
 # 用法：
 #   hooks-registered.sh [仓根]
+#   HOOKS_REGISTERED_SELFTEST_CACHE=<目录>   只给 scripts/selftest.sh 用：钩子的自证按内容哈希缓存，过了的不重跑
 set -uo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
@@ -27,6 +28,37 @@ set +e
 PROJECT_ROOT="$(cd "${1:-.}" && pwd)"
 SETTINGS_FILE="$PROJECT_ROOT/.claude/settings.json"
 PACKAGE_HOOKS_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/claude-hooks"
+
+# run_hook_selftest <钩子文件>：跑它的 --selftest，输出写标准输出，退出码就是自证的退出码。
+# HOOKS_REGISTERED_SELFTEST_CACHE 指向一个目录时：同一份钩子内容的自证只跑一次，过了的结果按内容哈希存进去、之后直接回放。
+# 只给 scripts/selftest.sh 用（它拿几十个样本反复喂这个脚本，每次都重跑全部钩子的自证要几分钟）；平时不设，每次现跑。失败的不存，下次照样现跑。
+run_hook_selftest() {
+  local hook_file="$1" cache_key="" raw_output exit_code
+  if [[ -n "${HOOKS_REGISTERED_SELFTEST_CACHE:-}" ]]; then
+    cache_key="$(sha256sum < "$hook_file")"; cache_key="${cache_key%% *}"
+    if [[ -f "$HOOKS_REGISTERED_SELFTEST_CACHE/$cache_key.out" ]]; then cat "$HOOKS_REGISTERED_SELFTEST_CACHE/$cache_key.out"; return 0; fi
+  fi
+  raw_output="$(bash "$hook_file" --selftest 2>&1)"; exit_code=$?
+  printf '%s\n' "$raw_output"
+  if [[ $exit_code -eq 0 && -n "$cache_key" ]]; then
+    mkdir -p "$HOOKS_REGISTERED_SELFTEST_CACHE" && printf '%s\n' "$raw_output" > "$HOOKS_REGISTERED_SELFTEST_CACHE/$cache_key.out.$$" \
+      && mv "$HOOKS_REGISTERED_SELFTEST_CACHE/$cache_key.out.$$" "$HOOKS_REGISTERED_SELFTEST_CACHE/$cache_key.out"
+  fi
+  return "$exit_code"
+}
+# --prime-selftest-cache：只把本包钩子的自证跑一遍、存进缓存就退出（selftest.sh 开头放后台，让最慢的那几个躲在前面几节后面）。
+if [[ "${1:-}" == --prime-selftest-cache ]]; then
+  [[ -n "${HOOKS_REGISTERED_SELFTEST_CACHE:-}" ]] || die "--prime-selftest-cache 要配 HOOKS_REGISTERED_SELFTEST_CACHE" "只给 scripts/selftest.sh 用：先设好缓存目录再调。"
+  prime_pids=(); prime_count=0
+  for prime_hook in "$PACKAGE_HOOKS_DIRECTORY"/*.sh; do
+    grep -q -- '--selftest' "$prime_hook" || continue
+    run_hook_selftest "$prime_hook" > /dev/null 2>&1 &
+    prime_pids+=("$!"); prime_count=$((prime_count+1))
+  done
+  for prime_pid in ${prime_pids[@]+"${prime_pids[@]}"}; do wait "$prime_pid" || true; done   # shell-lint:exit-collected 失败的不存缓存，正式那一遍会现跑并报红
+  ok "预热了 $prime_count 个钩子的自证缓存"
+  exit 0
+fi
 HOOKS_RELATIVE_DIRECTORY="$(project_hooks_dir "$PROJECT_ROOT")" || exit 1
 HOOKS_DIRECTORY="$PROJECT_ROOT/$HOOKS_RELATIVE_DIRECTORY"
 
@@ -101,7 +133,7 @@ for hook_file in "${hook_files[@]}"; do
   done
   grep -q -- '--selftest' "$hook_file" || continue
   selftested_hook_count=$((selftested_hook_count + 1))
-  bash "$hook_file" --selftest > "$selftest_scratch/${#selftest_pids[@]}.out" 2>&1 &
+  run_hook_selftest "$hook_file" > "$selftest_scratch/${#selftest_pids[@]}.out" 2>&1 &
   selftest_pids+=("$!"); selftest_names+=("$hook_file_name")
 done
 selftests_collected=0

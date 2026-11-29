@@ -10,6 +10,8 @@
 #   DOC_LINT_BREAK=<项>     只给 scripts/selftest.sh 弄坏判据用，其余时候不设：
 #                           read-once-copy-only  K 的项目那一路只认副本里的规则，开会话读一次登记的项目本地规则也报悬空；
 #                                                样本 projreadoncelocal 判红
+#                           worker-exit          逐文件判的每个并行块一开始就退出；回读发现块没写出计数，整道红：
+#                                                样本 good 判红「并行判的 … 个块没跑完」
 # 退出码：0 通过；1 判红或判不了。
 #
 # 检查 A–M（判据与堵过的绕法写在各段代码旁）：
@@ -36,8 +38,8 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
 case "${DOC_LINT_BREAK:-}" in
-  ""|read-once-copy-only) ;;
-  *) die "DOC_LINT_BREAK 的值不认：${DOC_LINT_BREAK}" "只认 read-once-copy-only；不是在自证里弄坏判据的话，不要设这个变量。" ;;
+  ""|read-once-copy-only|worker-exit) ;;
+  *) die "DOC_LINT_BREAK 的值不认：${DOC_LINT_BREAK}" "只认 read-once-copy-only 与 worker-exit；不是在自证里弄坏判据的话，不要设这个变量。" ;;
 esac
 
 # `--not-impl` 要在解析项目根之前认出来，不然它被当成项目根拒掉；项目根换成本包目录，这一支跑不到扫描。
@@ -58,6 +60,7 @@ temporary_directory="$(mktemp -d)"; trap 'rm -rf "$temporary_directory"' EXIT
 # 日期下界取被查项目第一个提交，拿不到（样本目录、没有 .git 的副本、浅克隆）用本包的；判据在 lib.sh 的 date_out_of_range。
 PROJECT_START_DATE="$(project_start_date "$PROJECT_ROOT")"; PROJECT_START_DATE="${PROJECT_START_DATE:-$SOP_START_DATE}"
 require_date_arithmetic
+DATE_TODAY_CACHED="$(latest_today)"; DATE_LOWER_BOUND_CACHED="$(date_lower_bound "$PROJECT_START_DATE")"   # 日期检查逐行判，今天与下界只算一次
 
 # 不扫 $PROJECT_ROOT/scripts/fixtures/（故意写坏的样本，selftest.sh 拿去证明检查会红）与 $PROJECT_ROOT/.claude/<族名>/
 # （装进来的副本，由上游门禁管；项目侧再扫会与项目 kb 的编号撞成假红）。
@@ -208,6 +211,7 @@ STYLE_PATTERNS=(
 )
 
 failed_file_count=0; skipped_file_count=0; checked_file_count=0
+prefilter_language=""; prefilter_arguments=()
 
 # 输出正文：截到「## 历史版本」之前（$2 = 1 时截到第一个「## 」之前，history-registry 那张牌），剔除围栏代码块。
 body_of() {
@@ -330,18 +334,132 @@ is_history_carrier() {
   return 1
 }
 
+# 并行数跟着系统走：nproc（已含 CPU 亲和性）与 cgroup 的 CPU 配额（容器、任务服务限了核数时）取小的那个；DOC_LINT_JOBS 优先。
+adaptive_job_count() {
+  local logical_cpu_count cgroup_limit quota period
+  logical_cpu_count="$(nproc 2>/dev/null || true)"; [[ "$logical_cpu_count" =~ ^[1-9][0-9]*$ ]] || logical_cpu_count=4
+  cgroup_limit=""
+  if [[ -r /sys/fs/cgroup/cpu.max ]]; then cgroup_limit="$(< /sys/fs/cgroup/cpu.max)"
+  elif [[ -r /sys/fs/cgroup/cpu/cpu.cfs_quota_us && -r /sys/fs/cgroup/cpu/cpu.cfs_period_us ]]; then
+    cgroup_limit="$(< /sys/fs/cgroup/cpu/cpu.cfs_quota_us) $(< /sys/fs/cgroup/cpu/cpu.cfs_period_us)"
+  fi
+  read -r quota period <<< "$cgroup_limit"
+  if [[ "$quota" =~ ^[0-9]+$ && "$period" =~ ^[1-9][0-9]*$ ]]; then
+    local quota_cpu_count=$(( (quota + period - 1) / period ))
+    (( quota_cpu_count >= 1 && quota_cpu_count < logical_cpu_count )) && logical_cpu_count=$quota_cpu_count
+  fi
+  printf '%d' "$logical_cpu_count"
+}
+parallel_job_count="${DOC_LINT_JOBS:-$(adaptive_job_count)}"
+[[ "$parallel_job_count" =~ ^[1-9][0-9]*$ ]] || die "DOC_LINT_JOBS 要写正整数：$parallel_job_count" "不设就按系统的核数与 cgroup 配额自适应；要单线程跑写 DOC_LINT_JOBS=1。"
+
+# run_in_size_chunks <作业函数> <文件名前缀> <清单文件：每行「路径<TAB>字节数」，已排好序>
+# 按字节数把清单切成连续的块：文件大小差几个数量级，按个数平分会让装着大文件的那一块拖住整趟。
+# 一块的字节预算 = 总字节 /（并行数 × 4），单个文件超预算就独占一块；块小，空出来的核马上接下一块，大块先派，同时在跑的不超过并行数。
+# 作业函数 <计数文件> 从标准输入读该块的路径（一行一个），输出写标准输出，把一行计数写进计数文件。
+# 各块的输出按切块的顺序回读到标准输出，计数按同样的顺序逐块一行写进 <前缀>.counts-all。成败看计数文件在不在：没写出来就是没跑完（包括里面 die 退出的），整道红。
+run_in_size_chunks() {
+  local job_function="$1" prefix="$2" entries_path="$3"
+  local entry total_bytes=0 byte_budget chunk_bytes=0 chunk_files=0 job_total=0 job failed_jobs=0 chunk_file_limit=32
+  local -a entries chunk_bytes_list dispatch_order
+  mapfile -t entries < "$entries_path"
+  for entry in ${entries[@]+"${entries[@]}"}; do total_bytes=$((total_bytes + ${entry##*$'\t'})); done
+  byte_budget=$(( total_bytes / (parallel_job_count * 4) + 1 ))
+  for entry in ${entries[@]+"${entries[@]}"}; do
+    if (( chunk_files > 0 && (chunk_bytes >= byte_budget || chunk_files >= chunk_file_limit) )); then
+      chunk_bytes_list[job_total]=$chunk_bytes; chunk_bytes=0; chunk_files=0
+    fi
+    if (( chunk_files == 0 )); then job_total=$((job_total+1)); : > "$prefix-$job_total.in"; fi
+    printf '%s\n' "${entry%$'\t'*}" >> "$prefix-$job_total.in"
+    chunk_bytes=$((chunk_bytes + ${entry##*$'\t'})); chunk_files=$((chunk_files+1))
+  done
+  (( chunk_files == 0 )) || chunk_bytes_list[job_total]=$chunk_bytes
+  mapfile -t dispatch_order < <(for (( job = 1; job <= job_total; job++ )); do printf '%d %d\n' "${chunk_bytes_list[job]}" "$job"; done | sort -k1,1nr -k2,2n | cut -d' ' -f2)
+  # 只等自己起的进程：别处（编号检查的各路）同时在后台跑，不算在并行数里，也不在这里等。
+  local -a live_pids chunk_pids=()
+  local pid
+  for job in ${dispatch_order[@]+"${dispatch_order[@]}"}; do
+    while :; do
+      live_pids=(); for pid in ${chunk_pids[@]+"${chunk_pids[@]}"}; do kill -0 "$pid" 2>/dev/null && live_pids+=("$pid"); done
+      (( ${#live_pids[@]} >= parallel_job_count )) || break
+      wait -n "${live_pids[@]}" || true   # shell-lint:exit-collected 成败由计数文件判，见下面的回读
+    done
+    "$job_function" "$prefix-$job.counts" < "$prefix-$job.in" > "$prefix-$job.out" 2>&1 &
+    chunk_pids+=($!)
+  done
+  for pid in ${chunk_pids[@]+"${chunk_pids[@]}"}; do wait "$pid" || true; done   # shell-lint:exit-collected 成败由计数文件判，见下面的回读
+  : > "$prefix.counts-all"
+  for (( job = 1; job <= job_total; job++ )); do
+    cat "$prefix-$job.out"
+    if [[ -s "$prefix-$job.counts" ]]; then cat "$prefix-$job.counts" >> "$prefix.counts-all"; else failed_jobs=$((failed_jobs+1)); fi
+  done
+  (( failed_jobs == 0 )) || die "并行判的 $failed_jobs 个块没跑完（共 $job_total 块，上面是它们各自的输出）" \
+    "看上面该块最后一行的报错；要单线程复现：DOC_LINT_JOBS=1 bash scripts/doc-lint.sh。"
+}
+
+file_head_has_line() { # file_head_has_line <整行内容>：文件头 5 行（file_head_lines）里有没有恰好等于它的一行
+  local head_line
+  for head_line in ${file_head_lines[@]+"${file_head_lines[@]}"}; do [[ "$head_line" == "$1" ]] && return 0; done
+  return 1
+}
+
+# analyze_document_file <文件> <registry 模式 0/1>：一遍读完，把后面逐文件要用的几样都算出来，不再各起一个 awk 与 grep：
+#   has_history_section（围栏之外有没有「## 历史版本」）、fence_line_count（围栏行数，与 grep -c 同口径）、
+#   headings_after_history（历史节之后违规的标题行号，一行一个）、analyzed_body（body_of 同样的正文，行号 TAB 正文）、
+#   analyzed_date_lines（含「### 日期」「实测（日期）」的行，行号:正文）。
+# 四样各有自己的围栏状态机，口径与它们各自原来的 awk 一字不差（正文在历史节处停、不认围栏；历史节有无与标题认围栏）。
+analyze_document_file() {
+  local meta_path="$temporary_directory/meta.$BASHPID" tag rest
+  analyzed_body="$(awk -v history_heading="$HISTORY_HEADING_PATTERN" -v registry_mode="$2" -v meta_path="$meta_path" '
+    BEGIN { history_pattern = "^" history_heading "[ \t]*$" }
+    {
+      line = $0
+      if (line ~ /^[ \\t]*```/) fence_count++
+      is_fence = (line ~ /^[ \t]*```/)
+      if (is_fence) fence_a = !fence_a
+      else if (!fence_a) {
+        if (line ~ history_pattern) { history_found = 1; after_history = 1 }
+        else if (after_history && line ~ /^#{1,3}[ \t]/ && line !~ /^###[ \t]+<?[0-9YyMmDd]{4}-[0-9MmDd]{2}-[0-9Dd]{2}>?/) headings = headings "A\t" FNR "\n"
+      }
+      if (!body_done) {
+        if (line ~ history_pattern) body_done = 1
+        else if (registry_mode == 1 && line ~ /^## /) body_done = 1
+        else if (is_fence) fence_b = !fence_b
+        else if (!fence_b) print NR "\t" line
+        else print NR "\t"
+      }
+      if (line ~ /(^###[[:space:]]+|实测（|実測（|Measured \()[0-9]{4}-[0-9]{2}-[0-9]{2}/) dates = dates "D\t" FNR ":" line "\n"
+    }
+    END { printf "F\t%d\nH\t%d\n%s%s", fence_count + 0, history_found + 0, headings, dates > meta_path }
+  ' "$1")"
+  has_history_section=0; fence_line_count=0; headings_after_history=""; analyzed_date_lines=""
+  while IFS=$'\t' read -r tag rest; do
+    case "$tag" in
+      F) fence_line_count="$rest" ;;
+      H) has_history_section="$rest" ;;
+      A) headings_after_history+="$rest"$'\n' ;;
+      D) analyzed_date_lines+="$rest"$'\n' ;;
+    esac
+  done < "$meta_path"
+  rm -f "$meta_path"
+  headings_after_history="${headings_after_history%$'\n'}"
+}
+
 # 逐文件的判（A、B、C、D、I、M 与 GLOSSARY、agent 定义）：每份文件互不相干，切成连续的几块各起一个子 shell 并行判。
 # 每块的输出写自己的文件、计数写自己的计数文件，收的时候按切块的顺序回读，输出顺序与单线程一致。
 scan_document_files() { # scan_document_files <计数文件>：从标准输入读文件路径，一行一份
+[[ "${DOC_LINT_BREAK:-}" != worker-exit ]] || exit 1   # 弄坏开关：每一块一开始就退出，并行判的回读必须发现它没跑完
 local counts_path="$1"
 while IFS= read -r document_file; do
   relative_path="${document_file#"$PROJECT_ROOT"/}"
   # CHANGELOG 是规则指定的历史落点（rules/rules-discipline.md 第 3、5 条），整份就是历史，拿历史陈述去扫它是范畴错误。
-  if [[ "$(basename "$document_file")" == "CHANGELOG.md" ]]; then
+  if [[ "${document_file##*/}" == "CHANGELOG.md" ]]; then
     [[ -n "${DOC_LINT_VERBOSE:-}" ]] && warn "跳过 $relative_path（历史文件）"
     skipped_file_count=$((skipped_file_count+1)); continue
   fi
-  file_name="$(basename "$document_file")"
+  file_name="${document_file##*/}"
+  # 文件头 5 行读一次：牌要独占一行、在头 5 行内（不起 head 与 grep 子进程）。
+  mapfile -t -n 5 file_head_lines < "$document_file"
   document_language="$DEFAULT_DOCUMENT_LANGUAGE"
   case "$file_name" in
     *.en.md) document_language=en ;;
@@ -349,10 +467,11 @@ while IFS= read -r document_file; do
     *.zh.md) document_language=zh ;;
   esac
   set_document_language "$document_language"
-  # 认围栏：design-doc-discipline 的示例块里就有一行「## 历史版本」，围栏里的不算数
-  has_history_section="$(awk -v history_heading="$HISTORY_HEADING_PATTERN" '/^[ \t]*```/{fence=!fence;next} fence{next}
-                   $0 ~ ("^" history_heading "[ \t]*$") {print 1; exit}' "$document_file")"
-  [[ -n "$has_history_section" ]] || has_history_section=0
+  # 一份文件只读一遍：围栏行数、历史节有无、历史节之后的标题、正文、日期行都在同一个 awk 里出。
+  # 历史节的有无认围栏：design-doc-discipline 的示例块里就有一行「## 历史版本」，围栏里的不算数。
+  registry_mode_for_body=0
+  if file_head_has_line '<!-- doc-lint:history-registry -->' && is_kb_path "$document_file"; then registry_mode_for_body=1; fi
+  analyze_document_file "$document_file" "$registry_mode_for_body"
 
   # ⚠️ 历史节的有无要在免检牌之前判：免检牌只管模式匹配。规范文本全带着这张牌，连结构一起豁免的话，
   # 「规则文件不留历史节」（rules/rules-discipline.md 第 5 条）对它真正管的那批文件一次也红不了。
@@ -373,7 +492,7 @@ while IFS= read -r document_file; do
   # 标记要独占一行、在文件头 5 行内：否则正文里提到这个串就被当成带了牌。
   # 只许用在规则本体的位置：kb 贴这张牌，kb 里的「」就成了藏违规的口子。
   examples_exempted=0
-  if head -5 "$document_file" | grep -qx '<!-- doc-lint:rule-definition -->'; then
+  if file_head_has_line '<!-- doc-lint:rule-definition -->'; then
     # kb 分支要排在白名单前面：kb/rules/x.md 否则先匹配上 */rules/*.md 溜掉。
     if is_kb_path "$document_file"; then
       bad "$relative_path  rule-definition 标记不许出现在 kb 里"
@@ -395,7 +514,7 @@ while IFS= read -r document_file; do
   fi
   # history-registry 只许在 kb 里：别处贴这张牌，等于把整份文件免检。
   is_history_registry=0
-  if head -5 "$document_file" | grep -qx '<!-- doc-lint:history-registry -->'; then
+  if file_head_has_line '<!-- doc-lint:history-registry -->'; then
     if is_kb_path "$document_file"; then
       [[ -n "${DOC_LINT_VERBOSE:-}" ]] && warn "历史登记文件，从第一个「## 」标题起不比对指代/历史陈述词表  $relative_path"
       is_history_registry=1
@@ -407,7 +526,7 @@ while IFS= read -r document_file; do
     fi
   fi
   checked_file_count=$((checked_file_count+1))
-  document_body="$(body_of "$document_file" "$is_history_registry")"
+  document_body="$analyzed_body"
   # D-3 用不截断的正文：它判祖先标题里有没有日期，历史登记文件的节本身按日期分组，不需要那张牌的豁免。
   if [[ $is_history_registry -eq 1 ]]; then
     body_for_time_reference="$(body_of "$document_file" 0)"
@@ -422,7 +541,6 @@ while IFS= read -r document_file; do
   file_failed=0
 
   # 落单的 ``` 让其后全文被当代码块跳过，全部检查一起失明，而且极易无意犯出。
-  fence_line_count="$(grep -cE '^[ \t]*```' "$document_file")" || true
   if (( fence_line_count % 2 )); then
     bad "$relative_path  围栏代码块未闭合（\`\`\` 共 $fence_line_count 处，奇数）"
     howto "找到落单的那行 \`\`\` 补上闭合。围栏没配对时，其后全文不受任何检查。"
@@ -432,9 +550,6 @@ while IFS= read -r document_file; do
   # 历史节必须是文末最后一节：正文扫描在历史节停机，之后再开的节躲开全部检查；任何级别的标题都认。
   #   `#` / `##` 判红；`###` 必须以日期开头（历史条目，`### YYYY-MM-DD（其八）：…` 算）；`####` 起是条目内部的小标题，放行。
   # 要求整行只有日期会报出几百行假红，连 `####` 一起拦会拦下条目里的分节；`### 当前口径（现行）` 这种不以日期开头的照拦。
-  headings_after_history="$(awk -v history_heading="$HISTORY_HEADING_PATTERN" '/^[ \t]*```/{fence=!fence;next} fence{next}
-                    $0 ~ ("^" history_heading "[ \t]*$") {after_history=1;next}
-                    after_history && /^#{1,3}[ \t]/ && $0 !~ /^###[ \t]+<?[0-9YyMmDd]{4}-[0-9MmDd]{2}-[0-9Dd]{2}>?/ {print FNR}' "$document_file")"
   if [[ -n "$headings_after_history" ]]; then
     bad "$relative_path  「$HISTORY_HEADING」之后又出现了标题小节（行 $(printf '%s' "$headings_after_history" | tr '\n' ' ' | sed 's/ $//')）"
     howto "历史版本只能是最后一节。新内容写回正文（历史节之前）；" \
@@ -442,11 +557,25 @@ while IFS= read -r document_file; do
     file_failed=1
   fi
 
+  # 预筛：把历史陈述与文风两张词表的全部模式合成一次 grep，没有候选行的文件（绝大多数）一次过；有候选行时逐条判只看候选行。
+  # 候选行保持「行号<TAB>正文」的形态，逐条判里取行号的那一段照旧。
+  candidate_lines=""
+  if [[ $WORDLIST -eq 1 ]]; then
+    if [[ "$prefilter_language" != "$DOCUMENT_LANGUAGE" ]]; then
+      prefilter_arguments=(); prefilter_index=0
+      while [[ $prefilter_index -lt ${#HISTORY_STATEMENT_PATTERNS[@]} ]]; do prefilter_arguments+=(-e "${HISTORY_STATEMENT_PATTERNS[$prefilter_index]}"); prefilter_index=$((prefilter_index+2)); done
+      prefilter_index=0
+      while [[ $prefilter_index -lt ${#STYLE_PATTERNS[@]} ]]; do prefilter_arguments+=(-e "${STYLE_PATTERNS[$prefilter_index]}"); prefilter_index=$((prefilter_index+2)); done
+      prefilter_language="$DOCUMENT_LANGUAGE"
+    fi
+    candidate_lines="$(printf '%s\n' "$scanned_text" | grep "${prefilter_arguments[@]}" || true)"
+  fi
+
   history_pattern_index=0
-  [[ $WORDLIST -eq 1 ]] || history_pattern_index=${#HISTORY_STATEMENT_PATTERNS[@]}      # 没有本语言的词表就不跑，末尾统一报未实现
+  [[ $WORDLIST -eq 1 && -n "$candidate_lines" ]] || history_pattern_index=${#HISTORY_STATEMENT_PATTERNS[@]}      # 没有本语言的词表就不跑，末尾统一报未实现
   while [[ $history_pattern_index -lt ${#HISTORY_STATEMENT_PATTERNS[@]} ]]; do
     history_pattern="${HISTORY_STATEMENT_PATTERNS[$history_pattern_index]}"; history_reason="${HISTORY_STATEMENT_PATTERNS[$((history_pattern_index+1))]}"
-    if history_matched_lines="$(printf '%s\n' "$scanned_text" | grep -n "$history_pattern" || true)"; [[ -n "$history_matched_lines" ]]; then
+    if history_matched_lines="$(printf '%s\n' "$candidate_lines" | grep -n "$history_pattern" || true)"; [[ -n "$history_matched_lines" ]]; then
       while IFS= read -r matched_line; do
         line_number="$(printf '%s' "$matched_line" | sed 's/^[0-9]*://; s/\t.*//')"
         line_text="$(printf '%s' "$matched_line" | sed 's/^[0-9]*://; s/^[0-9]*\t//')"
@@ -461,11 +590,11 @@ while IFS= read -r document_file; do
   done
 
   # 文风：所有给人读的 .md 都查，不只 kb。
-  if [[ $WORDLIST -eq 1 ]]; then
+  if [[ $WORDLIST -eq 1 && -n "$candidate_lines" ]]; then
     style_index=0
     while [[ $style_index -lt ${#STYLE_PATTERNS[@]} ]]; do
       style_pattern="${STYLE_PATTERNS[$style_index]}"; style_reason="${STYLE_PATTERNS[$((style_index+1))]}"
-      if style_matched_lines="$(printf '%s\n' "$scanned_text" | grep -n "$style_pattern" || true)"; [[ -n "$style_matched_lines" ]]; then
+      if style_matched_lines="$(printf '%s\n' "$candidate_lines" | grep -n "$style_pattern" || true)"; [[ -n "$style_matched_lines" ]]; then
         while IFS= read -r matched_line; do
           line_number="$(printf '%s' "$matched_line" | sed 's/^[0-9]*://; s/\t.*//')"
           line_text="$(printf '%s' "$matched_line" | sed 's/^[0-9]*://; s/^[0-9]*\t//')"
@@ -672,17 +801,17 @@ while IFS= read -r document_file; do
   # 三种语言的「实测（日期）」写法都认（实测（、Measured (、実測（）。
   while IFS=: read -r date_line_number date_line_text; do
     [[ -n "$date_line_number" ]] || continue
-    date_value="$(printf '%s' "$date_line_text" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' || true)"
-    date_value="${date_value%%$'\n'*}"
-    [[ -n "$date_value" ]] || continue
-    if date_reason="$(date_out_of_range "$date_value" "$PROJECT_START_DATE")"; then
+    [[ "$date_line_text" =~ [0-9]{4}-[0-9]{2}-[0-9]{2} ]] || continue
+    date_value="${BASH_REMATCH[0]}"
+    if date_range_reason "$date_value" "$DATE_TODAY_CACHED" "$DATE_LOWER_BOUND_CACHED" "$PROJECT_START_DATE"; then
+      date_reason="$DATE_REASON"
       bad "$relative_path:$date_line_number  日期 $date_value 不可能：$date_reason"
       howto "写真实发生的那一天：历史条目写这一条是哪天记下的，实测写它是哪天跑的。" \
             "不知道是哪天就去查（git log 那个文件、或者当时的产物），别填一个占位日期——" \
             "占位日期读起来和真日期一模一样，而后面每一个引用它的人都会当真。"
       file_failed=1
     fi
-  done < <(grep -nE '(^###[[:space:]]+|实测（|実測（|Measured \()[0-9]{4}-[0-9]{2}-[0-9]{2}' "$document_file" || true)
+  done <<< "$analyzed_date_lines"
 
   if [[ $file_failed -eq 0 ]]; then
     [[ -n "${DOC_LINT_VERBOSE:-}" ]] && ok "$relative_path"
@@ -693,74 +822,8 @@ done
 printf '%d %d %d\n' "$checked_file_count" "$failed_file_count" "$skipped_file_count" > "$counts_path"
 }
 
-mapfile -t scanned_document_files < <(find "$PROJECT_ROOT" -name '*.md' -not -path '*/.git/*' -not -path '*/target/*' \
-                 "${EXCLUDED_PATH_ARGUMENTS[@]}" | sort)
-scan_job_count="${DOC_LINT_JOBS:-$(nproc 2>/dev/null || echo 4)}"
-[[ "$scan_job_count" =~ ^[1-9][0-9]*$ ]] || die "DOC_LINT_JOBS 要写正整数：$scan_job_count" "不设就按 nproc 取；要单线程跑写 DOC_LINT_JOBS=1。"
-(( scan_job_count <= 32 )) || scan_job_count=32
-(( scan_job_count <= ${#scanned_document_files[@]} )) || scan_job_count=${#scanned_document_files[@]}
-(( scan_job_count >= 1 )) || scan_job_count=1
-scan_chunk_size=$(( (${#scanned_document_files[@]} + scan_job_count - 1) / scan_job_count ))
-(( scan_chunk_size >= 1 )) || scan_chunk_size=1
-scan_pids=(); scan_job_total=0
-for (( scan_start = 0; scan_start < ${#scanned_document_files[@]}; scan_start += scan_chunk_size )); do
-  scan_job_total=$((scan_job_total+1))
-  printf '%s\n' "${scanned_document_files[@]:scan_start:scan_chunk_size}" > "$temporary_directory/scan-$scan_job_total.in"
-  scan_document_files "$temporary_directory/scan-$scan_job_total.counts" \
-    < "$temporary_directory/scan-$scan_job_total.in" > "$temporary_directory/scan-$scan_job_total.out" 2>&1 &
-  scan_pids+=($!)
-done
-scan_failed_jobs=0
-for (( scan_job = 1; scan_job <= scan_job_total; scan_job++ )); do
-  scan_job_exit=0; wait "${scan_pids[scan_job-1]}" || scan_job_exit=$?
-  cat "$temporary_directory/scan-$scan_job.out"
-  if [[ $scan_job_exit -ne 0 || ! -s "$temporary_directory/scan-$scan_job.counts" ]]; then scan_failed_jobs=$((scan_failed_jobs+1)); continue; fi
-  read -r scan_checked scan_failed scan_skipped < "$temporary_directory/scan-$scan_job.counts"
-  checked_file_count=$((checked_file_count+scan_checked)); failed_file_count=$((failed_file_count+scan_failed)); skipped_file_count=$((skipped_file_count+scan_skipped))
-done
-(( scan_failed_jobs == 0 )) || die "逐文件判的 $scan_failed_jobs 个并行块没跑完（共 $scan_job_total 块，上面是它们各自的输出）" \
-  "看上面该块最后一行的报错；要单线程复现：DOC_LINT_JOBS=1 bash scripts/doc-lint.sh。"
-
-# E. 引用了不存在的不变量编号（rules/kb-discipline.md 第 3 条「显式记录「不知道」」）：检索只端出那条引用，模型照单全收。
-undefined_reference_count=0
+# 编号检查（F、G、H）：三种语言各起一个后台子 shell，与下面的逐文件判同时跑；输出各写自己的文件，在 E 之后按语言的顺序回读。
 kb_files="$(kb_markdown_files)"
-if [[ -n "$kb_files" ]]; then
-  # 定义 = 表格行首的编号，别处都是引用。围栏与「历史版本」节里的不算：历史节的表是删除记录，不能给引用背书。
-  # 两遍 awk 一把过：第一遍收定义，第二遍逐行查引用；逐行起 grep 的写法在大 kb 上占掉整趟的八成时间。
-  defined_invariants_file="$temporary_directory/defined-invariants.txt"
-  mapfile -t kb_file_list <<< "$kb_files"
-  awk '
-    FNR == 1 { in_fence = 0; in_history = 0 }
-    in_history { next }
-    /^## 历史版本[[:space:]]*$/ { in_history = 1; next }
-    /^[ \t]*```/ { in_fence = !in_fence; next }
-    in_fence { next }
-    match($0, /^\| *I-[0-9]+(\.[0-9]+)+ *\|/) { id = substr($0, RSTART, RLENGTH); match(id, /I-[0-9]+(\.[0-9]+)+/); print substr(id, RSTART, RLENGTH) }
-  ' "${kb_file_list[@]}" | sort -u > "$defined_invariants_file"
-
-  while IFS=$'\t' read -r kb_file line_number invariant_id; do
-    [[ -n "$kb_file" ]] || continue
-    relative_path="${kb_file#"$PROJECT_ROOT"/}"
-    bad "$relative_path:$line_number  引用了没有定义的不变量编号 $invariant_id"
-    howto "要么在 kb/invariants.md 里把 $invariant_id 真的写成一行（可判定的陈述 + 检查状态），" \
-          "要么删掉这处引用。引用一个不存在的编号，检索出来看不出它不存在——" \
-          "而模型不会说找不到，它会补一个（rules/kb-discipline.md 第 3 条）。"
-    undefined_reference_count=$((undefined_reference_count+1))
-  done < <(awk -v defined_path="$defined_invariants_file" '
-    BEGIN { while ((getline defined_line < defined_path) > 0) defined[defined_line] = 1; close(defined_path)
-            PROCINFO["sorted_in"] = "@ind_str_asc" }
-    FNR == 1 { in_fence = 0 }
-    /^[ \t]*```/ { in_fence = !in_fence; next }
-    in_fence { next }
-    /t\| *I-[0-9]+(\.[0-9]+)+ *\|/ { next }
-    {
-      line = $0; delete seen
-      while (match(line, /I-[0-9]+(\.[0-9]+)+/)) { seen[substr(line, RSTART, RLENGTH)] = 1; line = substr(line, RSTART + RLENGTH) }
-      for (id in seen) if (!(id in defined)) printf "%s\t%d\t%s\n", FILENAME, FNR, id
-    }
-  ' "${kb_file_list[@]}")
-fi
-
 # F/G/H. 编号只能做索引，不能做称呼（rules/kb-discipline.md 第 5 条）。登记位只认两种：
 #   1. 登记表：表格上方单独一行 <!-- doc-lint:registry name-col=<列号> -->，每行首列的编号是登记位，简称取那一列（默认第 2 列，必须 ≥2）
 #   2. 登记标题：`## D1 数据可移动性 —— 已定`，简称取编号之后、破折号之前那一段
@@ -774,7 +837,7 @@ numbering_failure_count=0
 # 译文里的标题与简称是译过的：同一个编号在每种语言里各有一处登记位，那种语言的引用对那种语言的登记位比。
 # 混在一起判的话，每个编号多出几处登记位，译文的引用拿去对默认语言的简称又全对不上。只按后缀认，不读项目自己的译名表。
 kb_file_language() { # kb_file_language <路径> → 打出它的语言
-  case "$(basename "$1")" in
+  case "${1##*/}" in
     *.zh.md) printf zh ;;
     *.en.md) printf en ;;
     *.ja.md) printf ja ;;
@@ -784,7 +847,7 @@ kb_file_language() { # kb_file_language <路径> → 打出它的语言
 check_numbering_of_language() { # check_numbering_of_language：判 numbering_kb_files 里那一组（一行一份），红的记进 numbering_failure_count
   [[ -n "$numbering_kb_files" ]] || return 0
   mapfile -t kb_file_array <<< "$numbering_kb_files"
-  registry_records_file="$temporary_directory/defs.raw"; definitions_file="$temporary_directory/defs.tsv"
+  registry_records_file="$temporary_directory/defs-$numbering_language.raw"; definitions_file="$temporary_directory/defs-$numbering_language.tsv"
   : > "$registry_records_file"
   while IFS= read -r kb_file; do
     awk -v document_name="${kb_file#"$PROJECT_ROOT"/}" '
@@ -856,8 +919,10 @@ check_numbering_of_language() { # check_numbering_of_language：判 numbering_kb
   # F. 简称要能被带着走：不许为空，不许长到没人愿意在引用处写
   while IFS=$'\037' read -r number short_name definition_file definition_line; do
     [[ -z "$number" ]] && continue
-    byte_count="$(printf '%s' "$short_name" | wc -c)"
-    ascii_byte_count="$(printf '%s' "$short_name" | tr -d '\200-\377' | wc -c)"
+    # 按字节数：临时切到 C 区域，${#变量} 就是字节数；不起 wc 与 tr 子进程（登记位多的 kb 上这三个进程占掉十来秒）。
+    saved_locale_all="${LC_ALL-}"; LC_ALL=C
+    byte_count=${#short_name}; non_ascii_bytes="${short_name//[^$'\200'-$'\377']/}"; ascii_byte_count=$(( byte_count - ${#non_ascii_bytes} ))
+    if [[ -n "$saved_locale_all" ]]; then LC_ALL="$saved_locale_all"; else unset LC_ALL; fi
     display_width=$(( ascii_byte_count + (byte_count - ascii_byte_count) / 3 * 2 ))      # 按字节算显示宽度，不随 locale 与 awk 实现变
     if [[ -z "$short_name" ]]; then
       bad "$definition_file:$definition_line  编号 $number 的登记位没有简称"
@@ -878,9 +943,9 @@ check_numbering_of_language() { # check_numbering_of_language：判 numbering_kb
 
   # H. 编号形状的记号反复出现却一处登记都没有，是拿编号当称呼：少了这一条，一处登记都没有的 kb 全绿（F、G 无事可做）。
   #    领域术语（RAID5、SHA256、Z3）形状上与编号分不开，靠 not-numbers 显式声明摘出去。
-  exempt_numbers_file="$temporary_directory/exempt.txt"
+  exempt_numbers_file="$temporary_directory/exempt-$numbering_language.txt"
   cut -d$'\037' -f1 "$definitions_file" | sort -u > "$exempt_numbers_file"
-  declared_terms_file="$temporary_directory/declared.txt"
+  declared_terms_file="$temporary_directory/declared-$numbering_language.txt"
   # 读豁免声明也要认围栏：不认的话，在 ```markdown 块里「举例」写一行声明就把豁免真的打开了。
   awk '/^[ \t]*```/ { fence = !fence; next } fence { next }
        /<!-- *doc-lint:not-numbers/ { print }' "${kb_file_array[@]}" 2>/dev/null \
@@ -926,6 +991,9 @@ check_numbering_of_language() { # check_numbering_of_language：判 numbering_kb
     ' "${kb_file_array[@]}" | sort)
 
   # G. 引用处必须带简称，且与登记位一致
+  # 每份 kb 一次 awk，互不相干：切成连续几块并行，每块的输出与计数写自己的文件，按切块顺序回读。
+  check_reference_citations() { # check_reference_citations <计数文件>：从标准输入读 kb 文件路径；红了几份写进计数文件
+    local reference_failure_count=0 kb_file relative_path reference_problems problem_count
   while IFS= read -r kb_file; do
     relative_path="${kb_file#"$PROJECT_ROOT"/}"
     reference_problems="$(awk -F'\037' -v document_name="$relative_path" -v definitions_path="$definitions_file" '
@@ -1034,11 +1102,18 @@ check_numbering_of_language() { # check_numbering_of_language：判 numbering_kb
           "编号在引用处只剩一个符号，含义能被悄悄改掉而没有一个字看起来别扭——" \
           "规矩见 rules/kb-discipline.md「编号只能做索引，不能做称呼」。全量清单：DOC_LINT_VERBOSE=1"
     [[ -n "${DOC_LINT_VERBOSE:-}" ]] && printf '%s\n' "$reference_problems" | awk -F'\t' '{printf "        :%s  %s %s —— %s\n", $1, $3, $2, $4}'
-    numbering_failure_count=$((numbering_failure_count+1))
-  done <<< "$numbering_kb_files"
+    reference_failure_count=$((reference_failure_count+1))
+  done
+    printf '%d\n' "$reference_failure_count" > "$1"
+  }
+  printf '%s\n' "$numbering_kb_files" | while IFS= read -r reference_kb_file; do stat --printf='%n\t%s\n' -- "$reference_kb_file"; done > "$temporary_directory/reference-$numbering_language.entries"
+  run_in_size_chunks check_reference_citations "$temporary_directory/reference-$numbering_language" "$temporary_directory/reference-$numbering_language.entries"
+  while read -r reference_block_failures; do
+    numbering_failure_count=$((numbering_failure_count+reference_block_failures))
+  done < "$temporary_directory/reference-$numbering_language.counts-all"
 }
 NUMBERING_LANGUAGES=(zh en ja)
-numbering_language_summary=""
+numbering_language_summary=""; numbering_started_languages=(); numbering_pids=()
 for numbering_language in "${NUMBERING_LANGUAGES[@]}"; do
   numbering_kb_files=""; numbering_language_file_count=0
   while IFS= read -r kb_file; do
@@ -1049,7 +1124,66 @@ for numbering_language in "${NUMBERING_LANGUAGES[@]}"; do
   numbering_kb_files="${numbering_kb_files%$'\n'}"
   ((numbering_language_file_count)) || continue
   numbering_language_summary+="${numbering_language_summary:+、}$numbering_language $numbering_language_file_count 份"
-  check_numbering_of_language
+  # 三种语言互不相干：各起一个子 shell 并行判，输出与失败数各写自己的文件，按语言的顺序回读。
+  ( check_numbering_of_language; printf '%d\n' "$numbering_failure_count" > "$temporary_directory/numbering-$numbering_language.count" ) \
+    > "$temporary_directory/numbering-$numbering_language.out" 2>&1 &
+  numbering_started_languages+=("$numbering_language"); numbering_pids+=($!)
+done
+
+find "$PROJECT_ROOT" -name '*.md' -not -path '*/.git/*' -not -path '*/target/*' \
+     "${EXCLUDED_PATH_ARGUMENTS[@]}" -printf '%p\t%s\n' | sort > "$temporary_directory/scan.entries"
+run_in_size_chunks scan_document_files "$temporary_directory/scan" "$temporary_directory/scan.entries"
+while read -r scan_checked scan_failed scan_skipped; do
+  checked_file_count=$((checked_file_count+scan_checked)); failed_file_count=$((failed_file_count+scan_failed)); skipped_file_count=$((skipped_file_count+scan_skipped))
+done < "$temporary_directory/scan.counts-all"
+
+# E. 引用了不存在的不变量编号（rules/kb-discipline.md 第 3 条「显式记录「不知道」」）：检索只端出那条引用，模型照单全收。
+undefined_reference_count=0
+if [[ -n "$kb_files" ]]; then
+  # 定义 = 表格行首的编号，别处都是引用。围栏与「历史版本」节里的不算：历史节的表是删除记录，不能给引用背书。
+  # 两遍 awk 一把过：第一遍收定义，第二遍逐行查引用；逐行起 grep 的写法在大 kb 上占掉整趟的八成时间。
+  defined_invariants_file="$temporary_directory/defined-invariants.txt"
+  mapfile -t kb_file_list <<< "$kb_files"
+  awk '
+    FNR == 1 { in_fence = 0; in_history = 0 }
+    in_history { next }
+    /^## 历史版本[[:space:]]*$/ { in_history = 1; next }
+    /^[ \t]*```/ { in_fence = !in_fence; next }
+    in_fence { next }
+    match($0, /^\| *I-[0-9]+(\.[0-9]+)+ *\|/) { id = substr($0, RSTART, RLENGTH); match(id, /I-[0-9]+(\.[0-9]+)+/); print substr(id, RSTART, RLENGTH) }
+  ' "${kb_file_list[@]}" | sort -u > "$defined_invariants_file"
+
+  while IFS=$'\t' read -r kb_file line_number invariant_id; do
+    [[ -n "$kb_file" ]] || continue
+    relative_path="${kb_file#"$PROJECT_ROOT"/}"
+    bad "$relative_path:$line_number  引用了没有定义的不变量编号 $invariant_id"
+    howto "要么在 kb/invariants.md 里把 $invariant_id 真的写成一行（可判定的陈述 + 检查状态），" \
+          "要么删掉这处引用。引用一个不存在的编号，检索出来看不出它不存在——" \
+          "而模型不会说找不到，它会补一个（rules/kb-discipline.md 第 3 条）。"
+    undefined_reference_count=$((undefined_reference_count+1))
+  done < <(awk -v defined_path="$defined_invariants_file" '
+    BEGIN { while ((getline defined_line < defined_path) > 0) defined[defined_line] = 1; close(defined_path)
+            PROCINFO["sorted_in"] = "@ind_str_asc" }
+    FNR == 1 { in_fence = 0 }
+    /^[ \t]*```/ { in_fence = !in_fence; next }
+    in_fence { next }
+    /t\| *I-[0-9]+(\.[0-9]+)+ *\|/ { next }
+    {
+      line = $0; delete seen
+      while (match(line, /I-[0-9]+(\.[0-9]+)+/)) { seen[substr(line, RSTART, RLENGTH)] = 1; line = substr(line, RSTART + RLENGTH) }
+      for (id in seen) if (!(id in defined)) printf "%s\t%d\t%s\n", FILENAME, FNR, id
+    }
+  ' "${kb_file_list[@]}")
+fi
+
+for numbering_pid in ${numbering_pids[@]+"${numbering_pids[@]}"}; do wait "$numbering_pid" || true; done   # shell-lint:exit-collected 成败由计数文件判，见下面的回读
+for numbering_language in ${numbering_started_languages[@]+"${numbering_started_languages[@]}"}; do
+  cat "$temporary_directory/numbering-$numbering_language.out"
+  [[ -s "$temporary_directory/numbering-$numbering_language.count" ]] \
+    || die "编号检查的 $numbering_language 那一路没跑完（上面是它的输出）" \
+           "看上面最后一行的报错；要单线程复现：DOC_LINT_JOBS=1 bash scripts/doc-lint.sh。"
+  read -r numbering_language_failures < "$temporary_directory/numbering-$numbering_language.count"
+  numbering_failure_count=$((numbering_failure_count+numbering_language_failures))
 done
 
 # ── K. 规则清单：rules/ 与 @ 引用必须逐项相等 ─────────────

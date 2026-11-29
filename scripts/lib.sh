@@ -115,14 +115,19 @@ require_date_arithmetic() {
 # 用 POSIX 写法 UTC-14（符号与直觉相反，表示 UTC+14），不依赖系统装没装时区数据。
 latest_today() { TZ=UTC-14 date +%F; }
 # 在范围内时不输出、返回 1；不在范围内时打印「为什么不可能」、返回 0。
+# 纯比较、不起进程：调用方在循环里反复判日期时，先算一次今天与下界，再逐个调它。
+# date_range_reason <日期> <今天> <下界或空> <项目起点>：不在范围内返回 0，原因写进 DATE_REASON；在范围内返回 1。
+date_range_reason() {
+  if [[ "$1" > "$2" ]]; then DATE_REASON="$(printf '晚于今天（%s，按最晚的时区算）' "$2")"; return 0; fi
+  if [[ -n "$3" && "$1" < "$3" ]]; then
+    DATE_REASON="$(printf '早于这个仓第一个提交（%s）%s 天以上' "$4" "$DATE_GRACE_DAYS")"; return 0
+  fi
+  return 1
+}
 date_out_of_range() { # date_out_of_range <YYYY-MM-DD> [项目起点]
   local checked_date="$1" start_date="${2:-}" today lower_bound
-  today="$(latest_today)"
-  if [[ "$checked_date" > "$today" ]]; then printf '晚于今天（%s，按最晚的时区算）' "$today"; return 0; fi
-  lower_bound="$(date_lower_bound "$start_date")"
-  if [[ -n "$lower_bound" && "$checked_date" < "$lower_bound" ]]; then
-    printf '早于这个仓第一个提交（%s）%s 天以上' "$start_date" "$DATE_GRACE_DAYS"; return 0
-  fi
+  today="$(latest_today)"; lower_bound="$(date_lower_bound "$start_date")"
+  if date_range_reason "$checked_date" "$today" "$lower_bound" "$start_date"; then printf '%s' "$DATE_REASON"; return 0; fi
   return 1
 }
 
