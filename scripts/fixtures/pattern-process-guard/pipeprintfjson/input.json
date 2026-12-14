@@ -1,0 +1,1 @@
+{"tool_name": "Bash", "tool_input": {"command": "printf '%s' '{\"command\":\"python3 x.py | tail -5; echo rc=$?\"}' > input.json"}}

@@ -5,22 +5,33 @@
 # gate-similar: doc-lint.sh 它的文风词表判进仓的 .md 里的翻译腔与古风腔；这一道判的是还没进仓的对话回复，输入是钩子的 JSON
 # admission: always Claude Code 在 agent 每一次收工时调它，每一条回复都要现判
 # run-condition: none 只读钩子从标准输入给的 JSON 与它点名的会话记录、只用 python 标准库
-"""agent 收工时的最后一条回复里不写客套话，也不留没核实的推测
-（rules/communication-discipline.md「不写客套」与「推测先去核实，再回答」）。
+"""agent 收工时的最后一条回复里不写客套话，不留没核实的推测、没带出处的断言与没依据的时长估计；这一轮的回复与插话用本包的语言
+（rules/communication-discipline.md「不写客套」「推测先去核实，再回答」「回复与消息用本包的语言」）。
 
 用法：
-    courtesy-phrase.py --hook       # 从标准输入读 Claude Code 的 Stop / SubagentStop 钩子 JSON
+    courtesy-phrase.py --hook       # 从标准输入读 Claude Code 的 Stop / SubagentStop / PreToolUse 钩子 JSON
     courtesy-phrase.py --selftest   # 自证：内嵌红绿样本逐个判，整条钩子路径；再逐个打开弄坏开关另起子进程跑自证
 
 判的文字：钩子输入的 last_assistant_message；没有这一项时取会话记录（agent_transcript_path，没有就 transcript_path）里最后一段回复。
 判据：去掉代码块、反引号、「」与引号里的内容之后，文字里有 COURTESY_PHRASES 里的说法就算命中。
   「好的」「当然」这类应答只在一行的开头、后面紧跟标点时才认（「做好的那一份」不算）。
   同一份文字里有 SPECULATION_PHRASES 里的推测说法也算命中；那一行写了「未验证：<为什么验不了>」（理由至少 4 个字）的不算。
-退出码：拦下 2（Claude Code 不让收工，把 stderr 交给 agent）；放行 0；判不了 1（输入不是 JSON 对象、取不到回复；不拦，stderr 留一行原因）。
+  断言现状的说法（ASSERTION_PHRASES：「没实现」「不存在」「卡死」「每条都要」这类）所在的那一行，没有出处（ASSERTION_EVIDENCE：
+    反引号、路径、`路径:行号`、「」里至少 6 个字的原文、退出码）也没写「未验证：」，算命中。
+  时长估计（DURATION_ESTIMATE：「还要 3 小时」「约 20 分钟」这类）所在的那一行，没有依据（DURATION_BASIS：已跑多少、用了多久、
+    每片多久、几分之几）也没写「未验证：」，算命中。
+  语言：最后一条回复与这一轮里（最近一条用户提示之后）别的插话，逐行用 package-family.py 的 other_language_lines 判，
+    有不是本包的语言写的行就算命中。插话已经发出去改不了，被拦回来的续跑（stop_hook_active 为 true）里不再判插话，只判最后一条回复。
+  每次工具调用之前（PreToolUse）：只判语言，判这一轮里已经记进会话记录的插话。紧挨着这次调用的那段插话此刻还没记进去，
+    所以一段外文插话要到它之后的调用才拦得到。有没报过的外文行就拒这一次调用；报过的行记进状态目录，之后这次调用前、收工时都不再报。
+    子 agent 里（输入带 agent_id）读 agent_transcript_path，没有这一项就不判。
+退出码：拦下 2（Claude Code 不让收工、或不执行这一次工具调用，把 stderr 交给 agent）；放行 0；判不了 1（输入不是 JSON 对象、取不到回复；不拦，stderr 留一行原因）。
 不死循环：被拦回来的续跑（stop_hook_active 为 true）里，回复与上一次拦下时命中的说法一字不差就放行；换了说法照样再拦。
   状态目录默认 ${TMPDIR:-/tmp}/courtesy-phrase-check，COURTESY_PHRASE_STATE_DIRECTORY 可改。
 
-够不着的（不判，不等于通过）：词表外的客套话与推测说法；英文、日文的回复（词表只有中文）；回复当中、不在收工那一条里的；
+够不着的（不判，不等于通过）：词表外的客套话、推测说法与断言说法；客套、推测、断言、时长四样在英文、日文的回复里（词表只有中文）；
+  客套、推测、断言、时长四样在回复当中、不在收工那一条里的；带了出处、但出处与那句话对不上的；
+  语言一样里少于阈值的短句（「Done.」）、夹在本包语言里的整段外文引文没放进引号的、写进文件的文字；
   发给别的会话与子 agent 的消息；先说没说结论、有没有软化判断；
   推测的那一句被拦之后是真去核实了还是只换了个说法；「未验证：」后面的理由成不成立。
 
@@ -40,6 +51,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from preflight import load_package_module, preflight  # noqa: E402
 BREAK_SWITCH_SELFTEST = load_package_module("break_switch_selftest", "break-switch-selftest.py")
 SESSION_TRANSCRIPT = load_package_module("session_transcript", "session-transcript.py")
+PACKAGE_FAMILY = load_package_module("package_family", "package-family.py")
 
 EXIT_PASS = 0
 EXIT_NOT_JUDGED = 1
@@ -52,6 +64,14 @@ BREAK_SWITCHES = {
     "fences-read": "代码块里的放行",
     "speculation-ignored": "推测的说法",
     "unverified-mark-ignored": "写明未验证的放行",
+    "assertion-ignored": "断言没带出处",
+    "assertion-evidence-ignored": "断言带了出处放行",
+    "duration-ignored": "时长估计没依据",
+    "duration-basis-ignored": "时长估计带依据放行",
+    "language-ignored": "回复用了别的语言",
+    "interim-ignored": "插话用了别的语言",
+    "pretool-ignored": "调用之前报插话里的外文行",
+    "reported-lines-forgotten": "报过的外文行不再报",
 }
 
 # (说法的名字, 正则)。应答类只认行首、后面紧跟标点。
@@ -70,9 +90,11 @@ COURTESY_PHRASES = (
 SPECULATION_PHRASES = (
     ("可能", re.compile(r"很可能|有可能|可能(?:是|因为|由于|已经?|没|还|就)")),
     ("应该", re.compile(r"应该(?:是|已经?|没|不会|不是|能|可以|会|还|就是)")),
-    ("估计", re.compile(r"我估计|(?<![原的个次])估计(?:是|有|会|要|在|已|没|不)")),
+    # 「时长估计没依据」「时间估计」里的估计是名词，不认
+    ("估计", re.compile(r"我估计|(?<![原的个次长间])估计(?:是|有|会|要|在|已|没|不)")),
     ("大概", re.compile(r"大概|也许|或许|多半|恐怕|说不定|想必|不出意外")),
-    ("猜测", re.compile(r"推测|推论|推断|推算|猜测|猜想|我猜")),
+    # 后面接词表、说法这类名词的（「推测词表」「推测说法」）是在说这一类词，不认
+    ("猜测", re.compile(r"(?:推测|推论|推断|推算|猜测|猜想)(?!的?(?:词表|词|语|说法|那一格|一格|这一格))|我猜")),
     # 「推的」单用时常是 git 推送（「推的那个提交」），只认「是推的」「按 … 推的」「推出来的」
     ("推的", re.compile(r"(?:是|按[^，。；\n]{0,12})推的|推出来的")),
     # 理由太短的「未验证：」不另算一处：那一行本来的推测说法已经算了
@@ -82,8 +104,25 @@ SPECULATION_PHRASES = (
     ("凭印象", re.compile(r"印象[中里]|我记得|没记错")),
     ("拿不准", re.compile(r"不(?:太|大|能|敢)?确定|拿不准|说不准(?!确)")),
 )
+# 断言现状的说法：全称、「没有了」「没实现」「卡死」这类，说的是此刻仓里或服务上的样子，说之前要现查过。
+#   「没有」「都」「一直」单用太常见（「CPU 一直在用」是看着读数说的），只认后面接了判断的几种；「没有卡死」这类否定说法不认。
+ASSERTION_PHRASES = (
+    ("没实现", re.compile(r"(?:还)?没(?:有)?实现|(?:并)?不存在|已经没有|早就(?:没|不|有|做|改|修|删|实现)|从来(?:没|不)")),
+    ("卡死", re.compile(r"(?<![没不非未])(?<!没有)(?<!不是)(?:卡死|卡住了|死等|不会动了)")),
+    ("全称", re.compile(r"每(?:一)?(?:条|个|次|项)都(?:要|得|会|是|红|绿)|全都(?:要|是|红|绿|过|没)|一个都没")),
+)
+# 出处：反引号、路径或 `路径:行号`、「」里至少 6 个字的原文、退出码
+ASSERTION_EVIDENCE = re.compile(r"`[^`\n]+`|[\w.@-]*/[\w.@/-]+|[\w.-]+\.(?:py|sh|rs|md|toml|json|jsonl|log|txt)\b|「[^」\n]{6,}」|退出码|退\s*[0-9]+|rc=\d+|exit[ =]\d+")
+# 时长估计：「还要 3 小时」「预计两天」「估计约 20 分钟」。只认往后看的说法；「约 38 分钟」单用多半是在报量过的用时，不认
+DURATION_ESTIMATE = re.compile(
+    r"(?:还要|还得|还需要?|再要|再等|要等|预计|估计)\s*(?:再)?\s*(?:约|大约|大概|差不多)?\s*"
+    r"[0-9一二两三四五六七八九十半几]+(?:\.[0-9]+)?\s*(?:多)?\s*(?:个)?\s*(?:半)?\s*(?:小时|分钟|天|周|钟头)")
+# 依据：已跑多少、用了多久、每片多久、几分之几、剩多少
+DURATION_BASIS = re.compile(r"已(?:经)?跑|跑了|用了|已过|过去了|每(?:条|个|项|轮|次)|(?:按|照)[^。，\n]{0,16}(?:速度|速率|算|推)|每(?:小时|分钟)|[0-9]+\s*[条项个][^。\n]{0,8}[0-9]+\s*[条项个]|[0-9]+\s*/\s*[0-9]+|[0-9]+\s*%|剩(?:下)?\s*[0-9一二两三四五六七八九十几]")
+
 # 验不了的推测在同一行写明：「未验证：」后面跟理由，至少 4 个字
 UNVERIFIED_MARK = re.compile(r"未验证[：:]\s*[^\s][^\n]{3,}")
+LISTED_LANGUAGE_LINES = 8
 FENCED_BLOCK = re.compile(r"(?ms)^\s*(```|~~~).*?^\s*\1\s*$")
 QUOTED_SPANS = re.compile(r"`[^`\n]*`|「[^」\n]*」|“[^”\n]*”|\"[^\"\n]*\"")
 
@@ -91,6 +130,25 @@ SPECULATION_REMEDY = (
     "先去核实点到的每一句：读文件、跑命令、查记录，拿到结果后把那一句改写成核实过的结论，带上依据，重写这一条回复。"
     "验不了的（要等用户给信息、说的是还没发生的事），在那一行写「未验证：<为什么验不了>」，理由至少 4 个字。"
     "确实是在引用或举例，放进「」或反引号里（rules/communication-discipline.md「推测先去核实，再回答」）。"
+)
+ASSERTION_REMEDY = (
+    "点到的那一句在断言现状（有没有、实现没有、卡没卡、全不全），同一行却没有出处：先现查一次（读文件、跑命令、查记录），"
+    "把依据写进那一行（反引号里的命令或 `路径:行号`、「」里的原文、退出码）；查完发现不对就改口。"
+    "验不了的在那一行写「未验证：<为什么验不了>」（rules/communication-discipline.md「推测先去核实，再回答」）。"
+)
+DURATION_REMEDY = (
+    "点到的那一句在估计还要多久，同一行却没有依据：写出是按什么算的（已跑多少、用了多久、每片多久），"
+    "算不出来就别报数，或在那一行写「未验证：<为什么算不了>」（rules/communication-discipline.md「推测先去核实，再回答」）。"
+)
+LANGUAGE_REMEDY_TEMPLATE = (
+    "这一轮的回复或插话里有不是{language}写的行。把最后一条回复整份改用{language}重写；已经发出去的插话改不了，"
+    "接下来的插话、回复、发给别的会话与子 agent 的消息一律用{language}。照抄的外文原文放进反引号或「」里"
+    "（rules/communication-discipline.md「回复与消息用本包的语言」）。"
+)
+PRETOOL_LANGUAGE_REMEDY_TEMPLATE = (
+    "已经发出去的插话改不了，这几行记下了、不会再拦；原样重发这一次调用就行。"
+    "从下一段插话起，插话、回复、发给别的会话与子 agent 的消息一律用{language}，照抄的外文原文放进反引号或「」里"
+    "（rules/communication-discipline.md「回复与消息用本包的语言」）。"
 )
 REMEDY = (
     "把点到的客套话删掉，直接说结论与依据，重写这一条回复；别的内容不用动。"
@@ -137,6 +195,135 @@ def speculation_hits(reply: str) -> list:
     return hits
 
 
+def language_state_file(hook_input: dict) -> str:
+    """记「哪些外文行已经报过」的状态文件：调用之前与收工时共用。"""
+    state_directory = os.environ.get("COURTESY_PHRASE_STATE_DIRECTORY") or os.path.join(os.environ.get("TMPDIR") or "/tmp", "courtesy-phrase-check")
+    return SESSION_TRANSCRIPT.shown_state_file(state_directory, hook_input, (("session_id", "no-session"), ("agent_id", "main"))) + "-language-lines"
+
+
+def line_key(foreign_line: str) -> str:
+    return SESSION_TRANSCRIPT.fingerprint_of([foreign_line])
+
+
+def reported_line_keys(state_file: str) -> set:
+    try:
+        with open(state_file, encoding="utf-8") as handle:
+            return {line.strip() for line in handle if line.strip()}
+    except OSError:
+        return set()
+
+
+def record_reported_lines(state_file: str, foreign_lines: list) -> None:
+    try:
+        os.makedirs(os.path.dirname(state_file), exist_ok=True)
+        with open(state_file, "a", encoding="utf-8") as handle:
+            for foreign_line in foreign_lines:
+                handle.write(line_key(foreign_line) + "\n")
+    except OSError:
+        pass
+
+
+def unreported_interim_lines(interim_texts, reported_keys: set, language=None) -> list:
+    """插话里没报过的外文行（同一行在几段插话里出现只算一次）。"""
+    if break_switch() == "pretool-ignored":
+        return []
+    unreported = []
+    for interim_text in interim_texts:
+        for foreign_line in PACKAGE_FAMILY.other_language_lines(interim_text, language):
+            if foreign_line in unreported:
+                continue
+            if break_switch() != "reported-lines-forgotten" and line_key(foreign_line) in reported_keys:
+                continue
+            unreported.append(foreign_line)
+    return unreported
+
+
+def turn_transcript_path(hook_input: dict):
+    """这一轮的会话记录：子 agent 里只认 agent_transcript_path，主会话认 transcript_path。"""
+    keys = ("agent_transcript_path",) if hook_input.get("agent_id") else ("agent_transcript_path", "transcript_path")
+    for key in keys:
+        transcript_path = hook_input.get(key)
+        if isinstance(transcript_path, str) and os.path.isfile(transcript_path):
+            return transcript_path
+    return None
+
+
+def judge_pretool(hook_input: dict) -> int:
+    """工具调用之前：这一轮已经记下的插话里有没报过的外文行，就拒这一次调用。"""
+    transcript_path = turn_transcript_path(hook_input)
+    if transcript_path is None:
+        return EXIT_PASS
+    state_file = language_state_file(hook_input)
+    unreported = unreported_interim_lines(SESSION_TRANSCRIPT.current_turn_assistant_texts(transcript_path), reported_line_keys(state_file))
+    if not unreported:
+        return EXIT_PASS
+    record_reported_lines(state_file, unreported)
+    language = PACKAGE_FAMILY.language_name()
+    print(f"✗ 这一轮前面的插话里有 {len(unreported)} 行不是{language}写的，这一次工具调用先不执行：", file=sys.stderr)
+    for foreign_line in unreported[:LISTED_LANGUAGE_LINES]:
+        print(f"    {foreign_line[:80]}", file=sys.stderr)   # gate-lint:detail
+    if len(unreported) > LISTED_LANGUAGE_LINES:
+        print(f"    余下 {len(unreported) - LISTED_LANGUAGE_LINES} 行不列", file=sys.stderr)   # gate-lint:detail
+    print(f"  → 怎么办：{PRETOOL_LANGUAGE_REMEDY_TEMPLATE.format(language=language)}", file=sys.stderr)
+    return EXIT_BLOCKED
+
+
+def unverified_lines(reply: str):
+    """去掉代码块之后的每一行：(去掉引号的那一行, 原行)。判出处用原行，出处常写在反引号里；写了「未验证：」的行不给。"""
+    original_text = reply if break_switch() == "fences-read" else FENCED_BLOCK.sub("", reply)
+    for original_line in original_text.splitlines():
+        if break_switch() != "unverified-mark-ignored" and UNVERIFIED_MARK.search(original_line):
+            continue
+        judged_line = original_line if break_switch() == "quotes-read" else QUOTED_SPANS.sub("", original_line)
+        yield judged_line, original_line
+
+
+def assertion_hits(reply: str) -> list:
+    """断言现状、同一行没出处也没写「未验证：」的：[(说法的名字, 那一行)]。"""
+    if break_switch() == "assertion-ignored":
+        return []
+    hits = []
+    for judged_line, original_line in unverified_lines(reply):
+        if break_switch() != "assertion-evidence-ignored" and ASSERTION_EVIDENCE.search(original_line):
+            continue
+        for phrase_name, pattern in ASSERTION_PHRASES:
+            for match in pattern.finditer(judged_line):
+                hits.append((f"{phrase_name}（{match.group(0)}）", original_line.strip()))
+    return hits
+
+
+def duration_hits(reply: str) -> list:
+    """时长估计、同一行没依据也没写「未验证：」的：[(命中的原文, 那一行)]。"""
+    if break_switch() == "duration-ignored":
+        return []
+    hits = []
+    for judged_line, original_line in unverified_lines(reply):
+        if break_switch() != "duration-basis-ignored" and DURATION_BASIS.search(original_line):
+            continue
+        for match in DURATION_ESTIMATE.finditer(judged_line):
+            hits.append((match.group(0), original_line.strip()))
+    return hits
+
+
+def language_hits(reply: str, interim_texts=(), language=None) -> list:
+    """不是本包的语言写的行：[(在哪, 那一行)]，在哪是「最后一条回复」或「插话」。language 不给时取本包的语言。"""
+    if break_switch() == "language-ignored":
+        return []
+    hits = [("最后一条回复", line) for line in PACKAGE_FAMILY.other_language_lines(reply, language)]
+    if break_switch() != "interim-ignored":
+        for interim_text in interim_texts:
+            hits += [("插话", line) for line in PACKAGE_FAMILY.other_language_lines(interim_text, language)]
+    return hits
+
+
+def interim_texts_of(hook_input: dict, reply: str) -> list:
+    """这一轮里最后一条回复之外的插话。"""
+    transcript_path = turn_transcript_path(hook_input)
+    if transcript_path is None:
+        return []
+    return [text for text in SESSION_TRANSCRIPT.current_turn_assistant_texts(transcript_path) if text.strip() != reply.strip()]
+
+
 def last_reply(hook_input: dict):
     message = hook_input.get("last_assistant_message")
     if isinstance(message, str) and message.strip():
@@ -165,13 +352,23 @@ def judge_hook(hook_text: str) -> int:
     if hook_input is None:
         print("courtesy-phrase：钩子输入不是 JSON 对象，这一次收工没判", file=sys.stderr)
         return EXIT_NOT_JUDGED
+    if hook_input.get("hook_event_name") == "PreToolUse":
+        return judge_pretool(hook_input)
     reply = last_reply(hook_input)
     if reply is None:
         print("courtesy-phrase：输入里没有 last_assistant_message，会话记录里也取不到回复，这一次收工没判", file=sys.stderr)
         return EXIT_NOT_JUDGED
     hits = courtesy_hits(reply)
     unverified_speculations = speculation_hits(reply)
-    if not (hits or unverified_speculations) or already_shown(hook_input, hits + unverified_speculations):
+    unsupported_assertions = assertion_hits(reply)
+    unsupported_durations = duration_hits(reply)
+    # 被拦回来的续跑里只判最后一条回复：插话在第一次拦下时已经报过，重写之后上一条回复也成了插话，再判就拦个没完
+    interim_texts = [] if hook_input.get("stop_hook_active") is True else interim_texts_of(hook_input, reply)
+    state_file = language_state_file(hook_input)
+    other_language = language_hits(reply) + [("插话", line) for line in unreported_interim_lines(interim_texts, reported_line_keys(state_file))]
+    record_reported_lines(state_file, [line for where, line in other_language if where == "插话"])
+    every_hit = hits + unverified_speculations + unsupported_assertions + unsupported_durations + other_language
+    if not every_hit or already_shown(hook_input, every_hit):
         return EXIT_PASS
     if hits:
         print(f"✗ 最后一条回复里有 {len(hits)} 处客套话：", file=sys.stderr)
@@ -183,6 +380,24 @@ def judge_hook(hook_text: str) -> int:
         for phrase_name, speculating_line in unverified_speculations:
             print(f"    {phrase_name}：{speculating_line[:80]}", file=sys.stderr)   # gate-lint:detail
         print(f"  → 怎么办：{SPECULATION_REMEDY}", file=sys.stderr)
+    if unsupported_assertions:
+        print(f"✗ 最后一条回复里有 {len(unsupported_assertions)} 处断言现状，同一行没有出处：", file=sys.stderr)
+        for phrase_name, asserting_line in unsupported_assertions:
+            print(f"    {phrase_name}：{asserting_line[:80]}", file=sys.stderr)   # gate-lint:detail
+        print(f"  → 怎么办：{ASSERTION_REMEDY}", file=sys.stderr)
+    if unsupported_durations:
+        print(f"✗ 最后一条回复里有 {len(unsupported_durations)} 处时长估计，同一行没有依据：", file=sys.stderr)
+        for matched_text, estimating_line in unsupported_durations:
+            print(f"    {matched_text}：{estimating_line[:80]}", file=sys.stderr)   # gate-lint:detail
+        print(f"  → 怎么办：{DURATION_REMEDY}", file=sys.stderr)
+    if other_language:
+        language = PACKAGE_FAMILY.language_name()
+        print(f"✗ 这一轮有 {len(other_language)} 行不是{language}写的：", file=sys.stderr)
+        for where, foreign_line in other_language[:LISTED_LANGUAGE_LINES]:
+            print(f"    {where}：{foreign_line[:80]}", file=sys.stderr)   # gate-lint:detail
+        if len(other_language) > LISTED_LANGUAGE_LINES:
+            print(f"    余下 {len(other_language) - LISTED_LANGUAGE_LINES} 行不列", file=sys.stderr)   # gate-lint:detail
+        print(f"  → 怎么办：{LANGUAGE_REMEDY_TEMPLATE.format(language=language)}", file=sys.stderr)
     return EXIT_BLOCKED
 
 
@@ -202,6 +417,7 @@ SELFTEST_CASES = (
     ("单用的可能与应该不算", "可能的取值有 3 个，这里应该加守卫，估计值是 40 MiB。", 0, 0),
     ("字面相近的不算", "持卡占总用时的八成，原估计是三到四周。\n我按理解改了，上一条说不准确，没加锁可能在遍历时抛错。", 0, 0),
     ("按理与说不准照拦", "按理不改任何键，落到哪张卡说不准。", 0, 2),
+    ("说词表的名词不算推测", "推测词表拦了两次，时长估计没依据那一格也拦了。", 0, 0),
     ("自己标成推的照拦", "还要一两个小时，这是推的，没量过。\n这一条是推论，还没核实。", 0, 4),
     ("推送的推不算", "三仓已推，推的那个提交是 00222af。", 0, 0),
     ("写明未验证的放行", "下游的副本大概还是旧版，未验证：那边的工作区这个会话没权限读。", 0, 0),
@@ -210,8 +426,55 @@ SELFTEST_CASES = (
 )
 
 
-def run_selftest_cases() -> list:
+# 样本：(样本名, 回复, 插话, 期望命中的断言处数, 时长估计处数, 语言行数)。语言按 zh 判（三个语言仓拷的是同一份脚本）
+SELFTEST_EXTRA_CASES = (
+    ("断言没带出处", "缓存复用还没实现，每条都要重跑。", (), 2, 0, 0),
+    ("断言带了出处放行", "缓存复用还没实现：`grep -n cache scripts/gate.sh` 没有输出。", (), 0, 0, 0),
+    ("断言写明未验证放行", "另一台机器上的目录已经没有了，未验证：那台此刻关机。", (), 0, 0, 0),
+    ("断言引原文放行", "规则里写「这几样由主 agent 在本机直接起」，从来没交给别人。", (), 0, 0, 0),
+    ("单用的没有与都不算断言", "没有新的红；三仓都推了。", (), 0, 0, 0),
+    ("时长估计没依据", "还要 4 个小时，预计 20 分钟后出第一条结果。", (), 0, 2, 0),
+    ("按进度推的估计放行", "15 项判了 9 项，大约还要 10 分钟；照每小时 400 条，还要 8 小时。", (), 0, 0, 0),
+    ("报量过的用时不算估计", "合并约 38 分钟，白费约 31 小时。", (), 0, 0, 0),
+    ("否定的卡死与一直不算断言", "没有卡死的进程，CPU 一直在用，不是卡死。", (), 0, 0, 0),
+    ("时长估计带依据放行", "已跑 12/40 项、用了 50 分钟，按这个速度还要 3 小时。", (), 0, 0, 0),
+    ("时长估计写明未验证放行", "还要两天，未验证：没有前一趟的计时可比。", (), 0, 0, 0),
+    ("回复用了别的语言", "This turn's work is all running in the background.", (), 0, 0, 1),
+    ("插话用了别的语言", "三仓已推。", ("Re-dispatch the writer with a sourced reference.", "先读汇总。"), 0, 0, 1),
+    ("中文夹英文术语放行", "跑 cargo clippy 与 cargo test，看 gate.sh 的输出。", ("改 `other_language_lines` 的阈值。",), 0, 0, 0),
+    ("代码块与引号里的英文放行", "报错原文：\n```\nerror: could not compile the whole workspace in time\n```\n钩子拦的是「Re-dispatch the writer」。", (), 0, 0, 0),
+)
+
+
+# 样本：(样本名, 插话, 已经报过的行, 期望报出的行数)。语言按 zh 判
+SELFTEST_PRETOOL_CASES = (
+    ("调用之前报插话里的外文行", ("Now read the batch results.", "先读汇总。", "Run 2 and 3 now, then wait for them."), (), 2),
+    ("报过的外文行不再报", ("Now read the batch results.", "Run 2 and 3 now, then wait for them."), ("Now read the batch results.",), 1),
+    ("同一行出现两次只报一次", ("Now read the batch results.", "Now read the batch results."), (), 1),
+)
+
+
+def run_pretool_cases() -> list:
     misjudged_cases = []
+    for case_name, interim_texts, reported_lines, expected_count in SELFTEST_PRETOOL_CASES:
+        actual_count = len(unreported_interim_lines(interim_texts, {line_key(line) for line in reported_lines}, "zh"))
+        if actual_count != expected_count:
+            misjudged_cases.append((case_name, expected_count, actual_count))
+    return misjudged_cases
+
+
+def run_extra_cases() -> list:
+    misjudged_cases = run_pretool_cases()
+    for case_name, reply, interim_texts, expected_assertions, expected_durations, expected_language in SELFTEST_EXTRA_CASES:
+        expected_counts = (expected_assertions, expected_durations, expected_language)
+        actual_counts = (len(assertion_hits(reply)), len(duration_hits(reply)), len(language_hits(reply, interim_texts, "zh")))
+        if actual_counts != expected_counts:
+            misjudged_cases.append((case_name, expected_counts, actual_counts))
+    return misjudged_cases
+
+
+def run_selftest_cases() -> list:
+    misjudged_cases = run_extra_cases()
     for case_name, reply, expected_courtesy_count, expected_speculation_count in SELFTEST_CASES:
         expected_counts = (expected_courtesy_count, expected_speculation_count)
         actual_counts = (len(courtesy_hits(reply)), len(speculation_hits(reply)))
@@ -228,16 +491,50 @@ def run_hook_cases() -> list:
         with open(transcript_path, "w", encoding="utf-8") as handle:
             handle.write(json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:00Z",
                                      "message": {"role": "assistant", "content": [{"type": "text", "text": "好的，改完了。"}]}}, ensure_ascii=False) + "\n")
+        # 这一轮的插话用了别的语言：会话记录里一条用户提示、一段外文插话、一段本包语言的最后回复。外文按本包的语言挑
+        foreign_interim = ("这一轮的活都在后台跑，等它们出结局之后再报数，现在先不动它们。" if PACKAGE_FAMILY.package_language() == "en"
+                           else "This turn's work is all running in the background, waiting for results.")
+        interim_transcript_path = os.path.join(scratch_directory, "interim.jsonl")
+        with open(interim_transcript_path, "w", encoding="utf-8") as handle:
+            for entry in ({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": foreign_interim}]}},
+                          {"type": "user", "message": {"role": "user", "content": "开工"}},
+                          {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": foreign_interim}]}},
+                          {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "三仓已推。"}]}}):
+                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        # 外文插话只在上一轮（用户提示之前）：这一轮不判它
+        earlier_turn_transcript_path = os.path.join(scratch_directory, "earlier-turn.jsonl")
+        with open(earlier_turn_transcript_path, "w", encoding="utf-8") as handle:
+            for entry in ({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": foreign_interim}]}},
+                          {"type": "user", "message": {"role": "user", "content": "开工"}},
+                          {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "三仓已推。"}]}}):
+                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
         environment = dict(os.environ, COURTESY_PHRASE_STATE_DIRECTORY=os.path.join(scratch_directory, "state"))
+        # 要放行的回复写得短：英文的包里 10 个以上汉字的行算外文
         hook_cases = (
             ("回复里有客套话就拦", {"session_id": "s", "last_assistant_message": "好的，改完了。"}, EXIT_BLOCKED),
             ("续跑里同一份命中不连拦", {"session_id": "s", "stop_hook_active": True, "last_assistant_message": "好的，改完了。"}, EXIT_PASS),
             ("续跑里换了说法照样拦", {"session_id": "s", "stop_hook_active": True, "last_assistant_message": "改完了，非常抱歉。"}, EXIT_BLOCKED),
             ("干净的回复放行", {"session_id": "s", "last_assistant_message": "改完了，门禁通过。"}, EXIT_PASS),
             ("回复里有推测就拦", {"session_id": "v", "last_assistant_message": "红的那一格大概是缓存没清。"}, EXIT_BLOCKED),
-            ("推测写明未验证放行", {"session_id": "v", "last_assistant_message": "红的那一格大概是缓存没清，未验证：缓存目录在别的机器上。"}, EXIT_PASS),
+            ("推测写明未验证放行", {"session_id": "v", "last_assistant_message": "缓存大概没清，未验证：host b is off now。"}, EXIT_PASS),
             ("没有 last_assistant_message 时读会话记录", {"session_id": "t", "transcript_path": transcript_path}, EXIT_BLOCKED),
             ("取不到回复判不了", {"session_id": "u"}, EXIT_NOT_JUDGED),
+            ("这一轮的插话用了别的语言就拦", {"session_id": "w", "last_assistant_message": "三仓已推。", "transcript_path": interim_transcript_path}, EXIT_BLOCKED),
+            ("上一轮的外文插话不算这一轮的", {"session_id": "x", "last_assistant_message": "三仓已推。",
+                                              "transcript_path": earlier_turn_transcript_path}, EXIT_PASS),
+            ("续跑里上一条外文回复成了插话也不再拦", {"session_id": "y", "stop_hook_active": True, "last_assistant_message": "三仓已推。",
+                                                     "transcript_path": interim_transcript_path}, EXIT_PASS),
+            ("调用之前插话有外文就拒", {"session_id": "p", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                                       "transcript_path": interim_transcript_path}, EXIT_BLOCKED),
+            ("调用之前报过的不再拒", {"session_id": "p", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                                     "transcript_path": interim_transcript_path}, EXIT_PASS),
+            ("调用之前报过的收工时也不再拦", {"session_id": "p", "last_assistant_message": "三仓已推。", "transcript_path": interim_transcript_path}, EXIT_PASS),
+            ("子 agent 里没有自己的会话记录不判", {"session_id": "q", "agent_id": "a1", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                                                 "transcript_path": interim_transcript_path}, EXIT_PASS),
+            ("调用之前上一轮的外文不算", {"session_id": "r", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                                         "transcript_path": earlier_turn_transcript_path}, EXIT_PASS),
+            ("续跑里同一批插话不连拦", {"session_id": "w", "stop_hook_active": True, "last_assistant_message": "三仓已推。",
+                                         "transcript_path": interim_transcript_path}, EXIT_PASS),
         )
         hook_path_count = len(hook_cases) + 1
         for case_name, hook_input, expected_exit in hook_cases:
@@ -259,10 +556,11 @@ def selftest() -> int:
         misjudged_hook_cases, hook_path_count = run_hook_cases()
         misjudged_cases += misjudged_hook_cases
     exit_code = BREAK_SWITCH_SELFTEST.finish_selftest(__file__, BREAK_ENVIRONMENT_VARIABLE, BREAK_SWITCHES, misjudged_cases,
-                                                      len(SELFTEST_CASES), "courtesy_hits / speculation_hits / judge_hook")
+                                                      len(SELFTEST_CASES) + len(SELFTEST_EXTRA_CASES) + len(SELFTEST_PRETOOL_CASES),
+                                                      "courtesy_hits / speculation_hits / assertion_hits / duration_hits / language_hits / judge_hook")
     if exit_code is not None:
         return exit_code
-    print(f"  ✓ courtesy-phrase 自证：{len(SELFTEST_CASES)} 个红绿样本与 {hook_path_count} 条钩子路径判得对；"
+    print(f"  ✓ courtesy-phrase 自证：{len(SELFTEST_CASES) + len(SELFTEST_EXTRA_CASES) + len(SELFTEST_PRETOOL_CASES)} 个红绿样本与 {hook_path_count} 条钩子路径判得对；"
           f"{len(BREAK_SWITCHES)} 个弄坏开关逐个打开，各自红在点名的样本上")
     return 0
 

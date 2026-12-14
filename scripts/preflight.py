@@ -538,8 +538,9 @@ def display_path(script_path):
 def judge(script_file, arguments, force):
     """现判一个脚本的准入与运行条件；人读的报告写 stderr。"""
     script_path = os.path.realpath(script_file)
-    shown_path = display_path(script_path)
     declarations, problems = parse_declarations(script_path)
+    if problems or not declarations:
+        shown_path = display_path(script_path)
     if problems:
         for problem in problems:
             print(f'  ✗ {shown_path}:{problem.line_number} 准入与运行条件写坏了，判不了能不能跑：{problem.what}', file=sys.stderr)
@@ -558,6 +559,8 @@ def judge(script_file, arguments, force):
             unmet_conditions.append(inputs_unmet_condition)
     if not unmet_conditions:
         return Outcome('met', fingerprint=fingerprint)
+    # 显示用的路径要问一次 git（两个子进程）；条件都满足时用不上，不问：每个钩子、每个阶段开跑前都走这里
+    shown_path = display_path(script_path)
     category = CATEGORY_INPUTS_UNCHANGED if all(unmet_condition.category == CATEGORY_INPUTS_UNCHANGED for unmet_condition in unmet_conditions) else CATEGORY_CONDITION
     summary = '；'.join(f'{unmet_condition.declaration.label()}：{unmet_condition.what}' for unmet_condition in unmet_conditions)
     if force:

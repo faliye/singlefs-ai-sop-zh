@@ -1,0 +1,3 @@
+exit=1
+want=records/note.md:3  翻译腔：「进行/予以/加以 + 动词」
+want=kb/notes.md:3  翻译腔：「进行/予以/加以 + 动词」

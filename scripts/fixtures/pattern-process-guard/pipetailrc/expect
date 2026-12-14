@@ -1,0 +1,4 @@
+exit=2
+want=✗ 这条命令拿管道末段的退出码下判断
+want=第一处：cargo test 2>&1 | tail -20; echo rc=$?
+want=→ 怎么办：

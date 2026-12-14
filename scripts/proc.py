@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from preflight import preflight  # noqa: E402
 
 ENABLED_BREAK_SWITCH = os.environ.get("PROC_BREAK", "")
+WAIT_HARD_TIMEOUT_SECONDS = 3
 
 
 def ancestor_process_ids():
@@ -124,14 +125,15 @@ def selftest():
         python_process_ids_found = [process_id for process_id, _ in find(os.path.basename(sys.executable), None)]
         if os.getpid() in python_process_ids_found:
             failures.append("find 列出了发出这条命令的进程自己（祖先那一支应当排除）")
-        # 超时那一项在子进程里跑、外面套硬超时：破坏开关打开时 wait 不会自己返回，不能把自证挂死
+        # 超时那一项在子进程里跑、外面套硬超时：破坏开关打开时 wait 不会自己返回，不能把自证挂死。
+        # 正常 0.3 秒加起解释器就返回，WAIT_HARD_TIMEOUT_SECONDS 给的是十倍的余量
         try:
             wait_timeout_run = subprocess.run([sys.executable, os.path.abspath(__file__), "wait", str(sleeper_to_wait_and_stop.pid), "--timeout", "0.3", "--interval", "0.05"],
-                                              capture_output=True, text=True, timeout=10)
+                                              capture_output=True, text=True, timeout=WAIT_HARD_TIMEOUT_SECONDS)
             if wait_timeout_run.returncode != 3:
                 failures.append(f"wait 在进程还活着时应当超时退出码 3，实际 {wait_timeout_run.returncode}")
         except subprocess.TimeoutExpired:
-            failures.append("wait 给了 --timeout 0.3 却 10 秒没返回")
+            failures.append(f"wait 给了 --timeout 0.3 却 {WAIT_HARD_TIMEOUT_SECONDS} 秒没返回")
         outcome = stop(sleeper_to_wait_and_stop.pid, 2)
         sleeper_to_wait_and_stop.wait()
         if outcome not in ("terminated", "killed"):

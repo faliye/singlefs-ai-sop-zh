@@ -1,0 +1,3 @@
+exit=1
+want=experiments/tool/main.rs:1 文件头没写 admission
+want=判了 1 个脚本（登记目录 1）

@@ -24,7 +24,12 @@
 #   stage-selftest.sh [门禁目录]                    不给就找本脚本所在包的根下登记的门禁目录（没登记就是默认值 <包根>/.claude/gate.d）；
 #                                                   装进项目时包根是 .claude/<包名>/，不是项目根，所以项目里要把门禁目录作为参数给（gate.sh 就是这么调的）
 #   stage-selftest.sh [门禁目录] --item <阶段名>     只喂点名那几道的用例，给几次取并集；没点名的不起、也不报「本次未跑」
+#   stage-selftest.sh [门禁目录] --item <阶段名>:<样本名>
+#                                                   只喂那一道里点名的那一份用例（旧形态是 fixtures/<阶段文件名>/ 下的样本目录名，新形态是 <用例名>.case.sh 的用例名）；
+#                                                   可与整道点名混给，给几次取并集，同一道既整道点名又点了样本的整道喂；阶段名带不带 .sh 都认
 #   stage-selftest.sh [门禁目录] --list-items        逐行列出配了用例、可以点名的阶段，不喂用例
+#   stage-selftest.sh [门禁目录] --list-items --item <阶段名>
+#                                                   逐行列出点名那几道的样本，一行一份 <阶段名>:<样本名>（就是 --item 的写法），按喂的次序，不喂用例
 #   stage-selftest.sh [门禁目录] --jobs <并行度>     同时喂几条用例；不给取环境变量 STAGE_SELFTEST_JOBS，再没有按 nproc。写 1 就是一条一条喂
 #
 # 并行：用例各在自己的临时工作目录里跑，互不依赖，默认并行喂。每条用例的退出码与输出各写进这一趟的结果目录里它自己的那一格，
@@ -33,8 +38,12 @@
 #     # stage-selftest: serial <理由，至少 4 个字>
 #   它的用例等并行的那一批全部跑完之后一条一条喂，那时没有别的用例在跑。
 #
-# STAGE_SELFTEST_BREAK=<开关名> 打开一个弄坏开关（自证专用）：lose-one-result 把并行那一批里第一条的结果丢掉，派收对不上必须判红。
-# 退出码：0 判得都对；1 有用例判错或派出去的用例没收全；2 用法错（--item 缺值、点名的阶段没配用例或不存在，都列出可点名的阶段；并行度不是正整数）；77 无对象可判；78 准入不满足。
+# STAGE_SELFTEST_BREAK=<开关名> 打开一个弄坏开关（自证专用）：
+#   lose-one-result                 把并行那一批里第一条的结果丢掉，派收对不上必须判红。
+#   item-sample-feeds-whole-stage   --item <阶段名>:<样本名> 照整道点名喂那一道的全部用例；点一份好样本、同一道另有一份判错的样本时必须判红。
+#   item-sample-name-unchecked      不核点名的样本名，点不到的样本名照整道点名喂；样本名写错时不退 2，喂到同一道判错的样本必须判红。
+# 退出码：0 判得都对；1 有用例判错或派出去的用例没收全；2 用法错（--item 缺值、点名的阶段没配用例或不存在，都列出可点名的阶段；
+#   点名的样本名缺了或那一道里没有，列出那一道可点名的样本；并行度不是正整数）；77 无对象可判；78 准入不满足。
 #
 # 没有门禁目录、或者一个阶段都没找到时退 77，不报绿（rules/show-me-test.md「门禁不许假装通过」）。
 # 没配用例的阶段逐个 report_not_run，进门禁汇总的「本次未跑」。
@@ -42,14 +51,22 @@ set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
 
-gate_directory=""; requested_stages=(); list_items_only=0; case_parallelism="${STAGE_SELFTEST_JOBS:-}"
+gate_directory=""; requested_stages=(); requested_samples=(); list_items_only=0; case_parallelism="${STAGE_SELFTEST_JOBS:-}"
 while (($#)); do
   case "$1" in
     --item)
       if (($# < 2)) || [[ -z "${2//[[:space:]]/}" ]]; then requested_stages+=(""); shift; continue; fi
-      # 一个值里用空白隔开的几个名字各算一道；每个名字摘掉结尾的 .sh，与阶段名同一个写法
+      # 一个值里用空白隔开的几个名字各算一项：带冒号的是 <阶段名>:<样本名>，进 requested_samples（阶段名在第一个冒号前）；
+      # 阶段名摘掉结尾的 .sh，与阶段名同一个写法
       read -r -a requested_stage_words <<<"$2"
-      for requested_stage_word in "${requested_stage_words[@]}"; do requested_stages+=("${requested_stage_word%.sh}"); done
+      for requested_stage_word in "${requested_stage_words[@]}"; do
+        if [[ "$requested_stage_word" == *:* ]]; then
+          requested_sample_stage="${requested_stage_word%%:*}"
+          requested_samples+=("${requested_sample_stage%.sh}:${requested_stage_word#*:}")
+        else
+          requested_stages+=("${requested_stage_word%.sh}")
+        fi
+      done
       shift 2 ;;
     --list-items) list_items_only=1; shift ;;
     --jobs)
@@ -113,23 +130,89 @@ stage_has_cases() { # stage_has_cases <下标>
   fi
 }
 
+# 一道阶段可点名的样本名，一行一个，按喂的次序：新形态是同目录下 *.case.sh 的用例名；旧形态是 fixtures/<阶段文件名>/ 下的样本目录名，red、green 在前，其余按名字。
+stage_sample_names() { # stage_sample_names <下标>
+  local index="$1"
+  if [[ "${STAGE_FORMS[$index]}" == nested ]]; then
+    find "$(dirname "${STAGE_PATHS[$index]}")" -maxdepth 1 -name '*.case.sh' -printf '%f\n' | sort | sed 's/\.case\.sh$//'
+  else
+    local sample_root="$fixtures_directory/${STAGE_FIXTURE_NAMES[$index]}"
+    if [[ -d "$sample_root/red" ]]; then echo red; fi
+    if [[ -d "$sample_root/green" ]]; then echo green; fi
+    # 只有 red、green 时 grep 一行都不出、退 1：lib.sh 带进来的 set -e 与 pipefail 下不能让它当成失败
+    find "$sample_root" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | { grep -vxE 'red|green' || true; }
+  fi
+}
+
 # 配了用例、可以点名的阶段：--list-items 列它们，--item 只认它们。
 stages_with_samples=()
 for ((index = 0; index < ${#STAGE_NAMES[@]}; index++)); do
   stage_has_cases "$index" && stages_with_samples+=("${STAGE_NAMES[$index]}")
 done
-if ((list_items_only)); then
-  printf '%s\n' ${stages_with_samples[@]+"${stages_with_samples[@]}"}
-  exit 0
-fi
-for requested_stage in ${requested_stages[@]+"${requested_stages[@]}"}; do
-  if [[ -z "$requested_stage" || ! " ${stages_with_samples[*]-} " == *" $requested_stage "* ]]; then
-    say "  ✗ --item ${requested_stage:-（缺阶段名）}：$gate_directory 下没有这个配了用例的阶段"   # gate-lint:detail
+stage_index_of() { # stage_index_of <阶段名>：打出它在 STAGE_NAMES 里的下标
+  local index
+  for ((index = 0; index < ${#STAGE_NAMES[@]}; index++)); do
+    [[ "${STAGE_NAMES[$index]}" == "$1" ]] && { echo "$index"; return 0; }
+  done
+  return 1
+}
+refuse_unknown_stage() { # refuse_unknown_stage <点名原样> <阶段名>：阶段名缺了或没配用例就列出可点名的阶段、退 2
+  if [[ -z "$2" || ! " ${stages_with_samples[*]-} " == *" $2 "* ]]; then
+    say "  ✗ --item ${1:-（缺阶段名）}：$gate_directory 下没有这个配了用例的阶段"   # gate-lint:detail
     say "     → 怎么办：点名下面列的阶段名之一（stage-selftest.sh $gate_directory --list-items 也列这一份）："
     printf '       %s\n' ${stages_with_samples[@]+"${stages_with_samples[@]}"}
     exit 2
   fi
+}
+for requested_stage in ${requested_stages[@]+"${requested_stages[@]}"}; do
+  refuse_unknown_stage "$requested_stage" "$requested_stage"
 done
+if ((list_items_only)); then
+  if ((${#requested_stages[@]} == 0)); then
+    printf '%s\n' ${stages_with_samples[@]+"${stages_with_samples[@]}"}
+    exit 0
+  fi
+  for requested_stage in "${requested_stages[@]}"; do
+    stage_sample_names "$(stage_index_of "$requested_stage")" | awk -v prefix="$requested_stage:" '{ print prefix $0 }'
+  done
+  exit 0
+fi
+
+# 点名的样本：whole_requested_stages 是整道喂的阶段，fed_samples 的键是要喂的 <阶段名>:<样本名>，sample_requested_stages 是点了样本的阶段。
+declare -A whole_requested_stages=() fed_samples=() sample_requested_stages=()
+unique_requested_samples=()
+for requested_stage in ${requested_stages[@]+"${requested_stages[@]}"}; do whole_requested_stages["$requested_stage"]=1; done
+for requested_sample in ${requested_samples[@]+"${requested_samples[@]}"}; do
+  requested_sample_stage="${requested_sample%%:*}"; requested_sample_name="${requested_sample#*:}"
+  refuse_unknown_stage "$requested_sample" "$requested_sample_stage"
+  available_sample_names="$(stage_sample_names "$(stage_index_of "$requested_sample_stage")")"
+  if [[ -z "$requested_sample_name" ]] || ! grep -qxF -- "$requested_sample_name" <<<"$available_sample_names"; then
+    if [[ "${STAGE_SELFTEST_BREAK:-}" == item-sample-name-unchecked && -n "$requested_sample_name" ]]; then
+      whole_requested_stages["$requested_sample_stage"]=1
+    else
+      missing_sample_text="样本（缺样本名）"
+      if [[ -n "$requested_sample_name" ]]; then missing_sample_text="「$requested_sample_name」这份样本"; fi
+      say "  ✗ --item $requested_sample：$requested_sample_stage 下没有$missing_sample_text"   # gate-lint:detail
+      say "     → 怎么办：点名下面列的样本之一（stage-selftest.sh $gate_directory --list-items --item $requested_sample_stage 也列这一份）："
+      awk -v prefix="       $requested_sample_stage:" 'NF { print prefix $0 }' <<<"$available_sample_names"
+      exit 2
+    fi
+  fi
+  if [[ "${STAGE_SELFTEST_BREAK:-}" == item-sample-feeds-whole-stage ]]; then whole_requested_stages["$requested_sample_stage"]=1; fi
+  sample_requested_stages["$requested_sample_stage"]=1
+  if [[ -z "${fed_samples[$requested_sample]-}" ]]; then
+    fed_samples["$requested_sample"]=1; unique_requested_samples+=("$requested_sample")
+  fi
+done
+any_item_requested=$((${#requested_stages[@]} + ${#unique_requested_samples[@]}))
+# 一道阶段喂不喂：没点名就都喂；点了名的，整道点名或点了它的样本才喂。
+stage_is_fed() { # stage_is_fed <阶段名>
+  ((any_item_requested == 0)) || [[ -n "${whole_requested_stages[$1]-}" || -n "${sample_requested_stages[$1]-}" ]]
+}
+# 一份样本喂不喂：没点名、或它那一道整道点名就喂；否则只喂点名的那几份。
+sample_is_fed() { # sample_is_fed <阶段名> <样本名>
+  ((any_item_requested == 0)) || [[ -n "${whole_requested_stages[$1]-}" || -n "${fed_samples[$1:$2]-}" ]]
+}
 
 correct_case_count=0; wrong_case_count=0; stages_without_cases=()
 
@@ -171,7 +254,7 @@ for ((index = 0; index < ${#STAGE_NAMES[@]}; index++)); do
   stage="${STAGE_PATHS[$index]}"
   form="${STAGE_FORMS[$index]}"
   fixture_name="${STAGE_FIXTURE_NAMES[$index]}"
-  if ((${#requested_stages[@]})) && [[ ! " ${requested_stages[*]} " == *" $name "* ]]; then continue; fi
+  if ! stage_is_fed "$name"; then continue; fi
   if ! stage_has_cases "$index"; then stages_without_cases+=("$name"); continue; fi
   # 写了准入与运行条件的阶段带 --force 喂：输入没变、环境不齐也照判，强制跑不记成「上次成功」。
   # 没写的不带：它不认 --force，多一个参数可能被当成项目根。
@@ -192,6 +275,7 @@ for ((index = 0; index < ${#STAGE_NAMES[@]}; index++)); do
     while IFS= read -r case_file; do
       [[ -n "$case_file" ]] || continue
       case_label="$(basename "$case_file" .case.sh)"
+      sample_is_fed "$name" "$case_label" || continue
       want_exit="$(sed -n 's/^#[[:space:]]*expect-exit:[[:space:]]*//p' "$case_file" | head -1)"
       if [[ -z "$want_exit" ]]; then
         register_case "$name" "$case_label" unjudgeable "$stage" "用例文件没写 # expect-exit:，判不了它该红还是该绿" "" 0 0
@@ -211,6 +295,7 @@ for ((index = 0; index < ${#STAGE_NAMES[@]}; index++)); do
   for kind in "${sample_kinds[@]}"; do
     sample_directory="$fixtures_directory/$fixture_name/$kind"
     [[ -d "$sample_directory" ]] || continue
+    sample_is_fed "$name" "$kind" || continue
     if [[ ! -f "$sample_directory/expect" ]]; then
       register_case "$name" "$kind" unjudgeable "$stage" "样本目录里没有 expect，判不了它该红还是该绿" "" 0 0
       continue
@@ -321,7 +406,7 @@ done
 if ((collected_case_count != dispatched_case_count)); then
   bad "派出去 $dispatched_case_count 条用例，只收回 $collected_case_count 条；没收回的：${uncollected_case_labels[*]-}"
   howto "没收回的用例没写下结果（喂它的进程被杀、临时目录写满、结果目录被别的进程删了）。先单喂它看现场：" \
-        "bash scripts/stage-selftest.sh $gate_directory --item <阶段名> --jobs 1；这一趟整道不算数。"
+        "bash scripts/stage-selftest.sh $gate_directory --item <阶段名>:<样本名> --jobs 1（阶段名与样本名就是上面「没收回的」里斜杠两边的）；这一趟整道不算数。"
   exit 1
 fi
 parallelism_note="并行度 $case_parallelism"
@@ -343,8 +428,12 @@ if ((correct_case_count == 0)); then
   warn "没有一个阶段配了用例，一个用例都没判，本阶段无对象可判（这不是通过）"
   exit 77
 fi
-if ((${#requested_stages[@]})); then
-  ok "点名的 ${#requested_stages[@]} 道阶段判得都对（$correct_case_count 个用例）：${requested_stages[*]}；没点名的这一趟不喂；$parallelism_note"
+if ((any_item_requested)); then
+  requested_counts=""
+  if ((${#requested_stages[@]})); then requested_counts="${#requested_stages[@]} 道阶段"; fi
+  if ((${#unique_requested_samples[@]})); then requested_counts+="${requested_counts:+、}${#unique_requested_samples[@]} 份样本"; fi
+  requested_items=(${requested_stages[@]+"${requested_stages[@]}"} ${unique_requested_samples[@]+"${unique_requested_samples[@]}"})
+  ok "点名的 ${requested_counts}判得都对（$correct_case_count 个用例）：${requested_items[*]}；没点名的这一趟不喂；$parallelism_note"
   exit 0
 fi
 ok "有用例的阶段判得都对（$correct_case_count 个用例），$((${#stages_without_cases[@]})) 个阶段仍未自证；$parallelism_note"

@@ -83,6 +83,8 @@
 
 `scripts/shell-lint.sh` 的 S7 判：设了 `pipefail` 的脚本里以 `grep -q` 收尾的管道。改成先落到变量，再 `grep -q 模式 <<<"$变量"`。
 
+手敲的命令由钩子 `scripts/claude-hooks/pattern-process-guard.sh` 在执行前拒绝：管道末段是 `tail`、`head`、`sed` 这类只转输出的命令，后面又接 `&&`、`||` 或 `; … $?` 的（判据是 `scripts/pattern-process.py` 的 `PIPE_INTO_RELAY_FILTER`）；命令里写了 `pipefail` 或 `PIPESTATUS` 的不判。
+
 ## 测试镜像一律放临时目录
 
 - 镜像不放仓库里；路径从环境变量取，默认落到 `${TMPDIR:-/tmp}`。

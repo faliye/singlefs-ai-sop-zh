@@ -12,7 +12,8 @@
     （项目登记的钩子目录、.claude/scripts/ 这类轻脚本不判，钩子目录默认 .claude/hooks/）。
     门禁目录下的阶段两种形态过渡期并存：扁平的 `<名>.sh`，嵌套的 `<名>/<名>.sh`；
     嵌套阶段同目录下的用例文件 `*.case.sh` 是喂给阶段的数据，不判。
-  每个目录只看它自己这一层；子目录要判就另登记一行（嵌套阶段是这一条唯一的例外）。装进项目的规范副本不判：它由上游自己的门禁管。
+  每个目录只看它自己这一层；子目录要判就另登记一行。例外两处：门禁目录下的嵌套阶段；
+    登记目录下拆成 `<名>/main.rs` 的 Rust 装置，main.rs 算那一层的脚本，同目录下别的模块文件不判。装进项目的规范副本不判：它由上游自己的门禁管。
   只 exec 共享脚本的包装（install.sh 铺的那种）不另判，由被转发的那个共享脚本判。
 不判哪些：本包的排除写在 PACKAGE_EXCLUDED；项目的写在 .claude/preflight-exclude（一行一条，`<路径>  # 理由`，理由不许省）。
   排除表与登记表指向不存在的路径、排除项一个脚本都没排到，都判红。
@@ -31,6 +32,7 @@
 python 顶层语句里别的干活方式（只认 sys.stdin、subprocess.*、os.system / os.popen、open、input）。
 
 用法：preflight-lint.py [仓根]
+环境变量 PREFLIGHT_LINT_BREAK：只给自证弄坏判据用，其余时候不设。split-rust-entries 让登记目录下的 <名>/main.rs 不再算脚本。
 退出码：0 通过；1 有红；2 参数不对；77 范围里一个脚本都没有（无对象可判，不算通过）。
 """
 import ast
@@ -152,6 +154,20 @@ def nested_gate_stages_in(gate_directory):
         if is_script(candidate):
             nested_stage_scripts.append(candidate)
     return nested_stage_scripts
+
+
+def split_rust_entries_in(directory):
+    """登记目录下拆成多个文件的 Rust 装置：`<directory>/<名>/main.rs` 算这一层的脚本，同目录下别的模块文件不算。"""
+    if not os.path.isdir(directory):
+        return []
+    entry_files = []
+    for entry_name in sorted(os.listdir(directory)):
+        candidate = os.path.join(directory, entry_name, 'main.rs')
+        if os.path.isdir(os.path.join(directory, entry_name)) and is_script(candidate):
+            entry_files.append(candidate)
+    if os.environ.get('PREFLIGHT_LINT_BREAK') == 'split-rust-entries':
+        return []
+    return entry_files
 
 
 def read_table(root, relative_file, findings):
@@ -477,7 +493,7 @@ def main():
             findings.append(Finding(PROJECT_REGISTERED_DIRECTORIES_FILE, line_number, f'登记的目录不存在：{relative_directory}',
                                     '改对路径（相对仓根），或删掉这一行'))
             continue
-        for path in scripts_in(directory):
+        for path in scripts_in(directory) + split_rust_entries_in(directory):
             category_by_script_path.setdefault(path, '登记目录')
     for line_number, relative_path, reason in read_table(repository_root, PROJECT_EXCLUDE_FILE, findings):
         absolute_path = os.path.join(repository_root, relative_path)

@@ -62,6 +62,15 @@
             "command": "bash \"$CLAUDE_PROJECT_DIR\"/scripts/claude-hooks/halt-registration.sh"
           }
         ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/scripts/claude-hooks/courtesy-phrase-check.sh"
+          }
+        ]
       }
     ],
     "Stop": [

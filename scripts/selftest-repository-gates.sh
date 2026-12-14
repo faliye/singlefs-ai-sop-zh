@@ -116,7 +116,7 @@ hooks_registered_settings() { # hooks_registered_settings <gate-reuse-check 挂�
   local gate_reuse_on_subagent_stop='' gate_reuse_on_stop='{"type":"command","command":"bash gate-reuse-check.sh"},'
   [[ "$1" == yes ]] && gate_reuse_on_subagent_stop='{"type":"command","command":"bash gate-reuse-check.sh"},'
   [[ "$1" == none ]] && gate_reuse_on_stop=''
-  printf '{"hooks":{"PreToolUse":[{"matcher":"Write","hooks":[{"type":"command","command":"bash guard.sh"},{"type":"command","command":"bash pattern-process-guard.sh"}]},{"matcher":"Write|Edit|MultiEdit|NotebookEdit","hooks":[{"type":"command","command":"bash root-entry-guard.sh"},{"type":"command","command":"bash code-length-guard.sh"}]},{"matcher":"Bash","hooks":[{"type":"command","command":"bash root-entry-guard.sh"}]},{"matcher":"Agent|Task|SendMessage","hooks":[{"type":"command","command":"bash borrowed-convention-guard.sh"}]},{"matcher":"SendMessage","hooks":[{"type":"command","command":"bash message-target-guard.sh"}]},{"matcher":"SubagentHandback","hooks":[{"type":"command","command":"bash handback-scratch-check.sh"}]},{"matcher":"Skill","hooks":[{"type":"command","command":"bash halt-registration.sh"}]}],"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash root-entry-guard.sh"},{"type":"command","command":"bash discarded-output-count-check.sh"}]}],"SessionStart":[{"hooks":[{"type":"command","command":"bash session-number-title.sh"},{"type":"command","command":"bash session-checks.sh"}]}],"PreCompact":[{"hooks":[{"type":"command","command":"bash session-checks.sh"}]}],"UserPromptSubmit":[{"hooks":[{"type":"command","command":"bash session-number-title.sh"},{"type":"command","command":"bash halt-registration.sh"}]}],"Stop":[{"hooks":[%s{"type":"command","command":"bash courtesy-phrase-check.sh"},{"type":"command","command":"bash unanswered-message-check.sh"}]}],"SubagentStop":[{"hooks":[%s{"type":"command","command":"bash handback-scratch-check.sh"},{"type":"command","command":"bash courtesy-phrase-check.sh"}]}]}}\n' \
+  printf '{"hooks":{"PreToolUse":[{"matcher":"Write","hooks":[{"type":"command","command":"bash guard.sh"},{"type":"command","command":"bash pattern-process-guard.sh"},{"type":"command","command":"bash courtesy-phrase-check.sh"}]},{"matcher":"Write|Edit|MultiEdit|NotebookEdit","hooks":[{"type":"command","command":"bash root-entry-guard.sh"},{"type":"command","command":"bash code-length-guard.sh"}]},{"matcher":"Bash","hooks":[{"type":"command","command":"bash root-entry-guard.sh"}]},{"matcher":"Agent|Task|SendMessage","hooks":[{"type":"command","command":"bash borrowed-convention-guard.sh"}]},{"matcher":"SendMessage","hooks":[{"type":"command","command":"bash message-target-guard.sh"}]},{"matcher":"SubagentHandback","hooks":[{"type":"command","command":"bash handback-scratch-check.sh"}]},{"matcher":"Skill","hooks":[{"type":"command","command":"bash halt-registration.sh"}]}],"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash root-entry-guard.sh"},{"type":"command","command":"bash discarded-output-count-check.sh"}]}],"SessionStart":[{"hooks":[{"type":"command","command":"bash session-number-title.sh"},{"type":"command","command":"bash session-checks.sh"}]}],"PreCompact":[{"hooks":[{"type":"command","command":"bash session-checks.sh"}]}],"UserPromptSubmit":[{"hooks":[{"type":"command","command":"bash session-number-title.sh"},{"type":"command","command":"bash halt-registration.sh"}]}],"Stop":[{"hooks":[%s{"type":"command","command":"bash courtesy-phrase-check.sh"},{"type":"command","command":"bash unanswered-message-check.sh"}]}],"SubagentStop":[{"hooks":[%s{"type":"command","command":"bash handback-scratch-check.sh"},{"type":"command","command":"bash courtesy-phrase-check.sh"}]}]}}\n' \
     "$gate_reuse_on_stop" "$gate_reuse_on_subagent_stop" > "$hooks_project/.claude/settings.json"
 }
 # 这一批用例测的是注册判得对不对：每个钩子自证过一次就够，缓存在 selftest.sh 开头放后台预热，这里等它收工、之后回放。
@@ -161,7 +161,7 @@ SETTINGS
 run_scripted "hooks-registered/挂在别的 matcher 上判红" 1 "handback-scratch-check.sh→PreToolUse:SubagentHandback" -- \
   bash "$SCRIPTS/hooks-registered.sh" "$hooks_project"
 # 按文件名的边界认：注册的是 old-guard.sh，不等于 guard.sh 注册着
-printf '{"hooks":{"PreToolUse":[{"matcher":"Write","hooks":[{"type":"command","command":"bash .claude/hooks/old-guard.sh"},{"type":"command","command":"bash pattern-process-guard.sh"}]},{"matcher":"Write|Edit|MultiEdit|NotebookEdit","hooks":[{"type":"command","command":"bash root-entry-guard.sh"},{"type":"command","command":"bash code-length-guard.sh"}]},{"matcher":"Bash","hooks":[{"type":"command","command":"bash root-entry-guard.sh"}]},{"matcher":"Agent|Task|SendMessage","hooks":[{"type":"command","command":"bash borrowed-convention-guard.sh"}]},{"matcher":"SendMessage","hooks":[{"type":"command","command":"bash message-target-guard.sh"}]}],"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash root-entry-guard.sh"}]}],"Stop":[{"hooks":[{"type":"command","command":"bash gate-reuse-check.sh"}]}],"SubagentStop":[{"hooks":[{"type":"command","command":"bash gate-reuse-check.sh"},{"type":"command","command":"bash handback-scratch-check.sh"}]}]}}\n' > "$hooks_project/.claude/settings.json"
+printf '{"hooks":{"PreToolUse":[{"matcher":"Write","hooks":[{"type":"command","command":"bash .claude/hooks/old-guard.sh"},{"type":"command","command":"bash pattern-process-guard.sh"},{"type":"command","command":"bash courtesy-phrase-check.sh"}]},{"matcher":"Write|Edit|MultiEdit|NotebookEdit","hooks":[{"type":"command","command":"bash root-entry-guard.sh"},{"type":"command","command":"bash code-length-guard.sh"}]},{"matcher":"Bash","hooks":[{"type":"command","command":"bash root-entry-guard.sh"}]},{"matcher":"Agent|Task|SendMessage","hooks":[{"type":"command","command":"bash borrowed-convention-guard.sh"}]},{"matcher":"SendMessage","hooks":[{"type":"command","command":"bash message-target-guard.sh"}]}],"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash root-entry-guard.sh"}]}],"Stop":[{"hooks":[{"type":"command","command":"bash gate-reuse-check.sh"}]}],"SubagentStop":[{"hooks":[{"type":"command","command":"bash gate-reuse-check.sh"},{"type":"command","command":"bash handback-scratch-check.sh"}]}]}}\n' > "$hooks_project/.claude/settings.json"
 run_scripted "hooks-registered/名字是别的钩子名的一截也不算注册" 1 "没在 settings.json 里注册" "guard.sh  要挂的事件" -- \
   bash "$SCRIPTS/hooks-registered.sh" "$hooks_project"
 printf '{ 坏掉的 JSON\n' > "$hooks_project/.claude/settings.json"
@@ -204,6 +204,53 @@ hooks_scenario_directory="$temporary_directory/hooks-registered-directory"; make
 printf 'scripts/guards  # 工程脚本统一挪进项目仓根 scripts/\n' > "$hooks_scenario_directory/project/.claude/hooks-directory"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$hooks_scenario_directory/project/scripts/guards/guard.sh"
 run_scripted "hooks-registered/登记了自定义钩子目录就扫那里" 1 "而 $hooks_scenario_directory/project/scripts/guards 与装进来的副本里共有" "它们一个都没注册" -- bash "$hooks_scenario_directory/package/scripts/hooks-registered.sh" "$hooks_scenario_directory/project"
+# 由合并入口分派的子判据：入口注册着、点名了它、挂在它声明的每个事件（带工具名的照 matcher）上，三条都成立才算注册着；缺哪条报哪条
+hooks_scenario_directory="$temporary_directory/hooks-dispatched"; make_hooks_package "$hooks_scenario_directory/package"; mkdir -p "$hooks_scenario_directory/project/.claude/hooks"
+dispatch_project="$hooks_scenario_directory/project"
+printf '#!/usr/bin/env bash\n# hook-events: PreToolUse:Bash PostToolUse:Bash\n# hook-dispatches: first-check.sh second-check.sh\nexit 0\n' > "$dispatch_project/.claude/hooks/bash-entry.sh"
+printf '#!/usr/bin/env bash\n# hook-events: PreToolUse:Bash\n# hook-dispatched-by: .claude/hooks/bash-entry.sh\nexit 0\n' > "$dispatch_project/.claude/hooks/first-check.sh"
+printf '#!/usr/bin/env bash\n# hook-events: PreToolUse:Bash PostToolUse:Bash\n# hook-dispatched-by: .claude/hooks/bash-entry.sh\nexit 0\n' > "$dispatch_project/.claude/hooks/second-check.sh"
+printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash .claude/hooks/bash-entry.sh"}]}],"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash .claude/hooks/bash-entry.sh"}]}]}}\n' > "$dispatch_project/.claude/settings.json"
+run_scripted "hooks-registered/经合并入口分派的子判据三条都成立放行" 0 "3 个钩子都注册着（2 个经合并入口分派）" -- \
+  bash "$hooks_scenario_directory/package/scripts/hooks-registered.sh" "$dispatch_project"
+printf '#!/usr/bin/env bash\n# hook-events: PreToolUse:Bash PostToolUse:Bash\n# hook-dispatches: first-check.sh\nexit 0\n' > "$dispatch_project/.claude/hooks/bash-entry.sh"
+run_scripted "hooks-registered/入口没点名子判据判红" 1 "second-check.sh（经 .claude/hooks/bash-entry.sh 分派）：入口 .claude/hooks/bash-entry.sh 的 # hook-dispatches: 没点名它" -- \
+  bash "$hooks_scenario_directory/package/scripts/hooks-registered.sh" "$dispatch_project"
+run_scripted "hooks-registered/HOOKS_REGISTERED_BREAK=dispatch-unchecked 放过没点名的子判据" 0 "3 个钩子都注册着（2 个经合并入口分派）" -- \
+  env HOOKS_REGISTERED_BREAK=dispatch-unchecked bash "$hooks_scenario_directory/package/scripts/hooks-registered.sh" "$dispatch_project"
+printf '#!/usr/bin/env bash\n# hook-events: PreToolUse:Bash PostToolUse:Bash\n# hook-dispatches: first-check.sh second-check.sh\nexit 0\n' > "$dispatch_project/.claude/hooks/bash-entry.sh"
+printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash .claude/hooks/bash-entry.sh"}]}],"PostToolUse":[{"matcher":"Write","hooks":[{"type":"command","command":"bash .claude/hooks/bash-entry.sh"}]}]}}\n' > "$dispatch_project/.claude/settings.json"
+run_scripted "hooks-registered/入口没挂在子判据声明的事件上判红" 1 "second-check.sh（经 .claude/hooks/bash-entry.sh 分派）：入口与它自己的注册都没挂在 PostToolUse:Bash 上" -- \
+  bash "$hooks_scenario_directory/package/scripts/hooks-registered.sh" "$dispatch_project"
+# 子判据自己直接注册的照算：PostToolUse:Bash 由 second-check.sh 自己挂上，与入口的注册合起来就挂全了
+printf '#!/usr/bin/env bash\n# hook-events: PreToolUse:Bash\n# hook-dispatches: first-check.sh second-check.sh\nexit 0\n' > "$dispatch_project/.claude/hooks/bash-entry.sh"
+printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash .claude/hooks/bash-entry.sh"}]}],"PostToolUse":[{"matcher":"Write","hooks":[{"type":"command","command":"bash .claude/hooks/bash-entry.sh"}]},{"matcher":"Bash","hooks":[{"type":"command","command":"bash .claude/hooks/second-check.sh"}]}]}}\n' > "$dispatch_project/.claude/settings.json"
+run_scripted "hooks-registered/子判据自己直接注册的事件照算" 0 "3 个钩子都注册着（2 个经合并入口分派）" -- \
+  bash "$hooks_scenario_directory/package/scripts/hooks-registered.sh" "$dispatch_project"
+run_scripted "hooks-registered/HOOKS_REGISTERED_BREAK=own-registrations-ignored 必须判红" 1 "second-check.sh（经 .claude/hooks/bash-entry.sh 分派）：入口与它自己的注册都没挂在 PostToolUse:Bash 上" -- \
+  env HOOKS_REGISTERED_BREAK=own-registrations-ignored bash "$hooks_scenario_directory/package/scripts/hooks-registered.sh" "$dispatch_project"
+printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash .claude/hooks/other-entry.sh"}]}]}}\n' > "$dispatch_project/.claude/settings.json"
+run_scripted "hooks-registered/入口没注册时子判据照没注册判红" 1 "first-check.sh（经 .claude/hooks/bash-entry.sh 分派）：入口 .claude/hooks/bash-entry.sh 没在 settings.json 里注册" -- \
+  bash "$hooks_scenario_directory/package/scripts/hooks-registered.sh" "$dispatch_project"
+printf '#!/usr/bin/env bash\n# hook-events: PreToolUse:Bash\n# hook-dispatched-by: .claude/hooks/no-such-entry.sh\nexit 0\n' > "$dispatch_project/.claude/hooks/first-check.sh"
+run_scripted "hooks-registered/点名的入口不存在判红" 1 "first-check.sh（经 .claude/hooks/no-such-entry.sh 分派）：入口 .claude/hooks/no-such-entry.sh 不存在" -- \
+  bash "$hooks_scenario_directory/package/scripts/hooks-registered.sh" "$dispatch_project"
+# 副本里的钩子改不了自己的文件头：项目入口在 # hook-dispatches: 里点名它，入口的注册就算它的注册，事件照判
+hooks_scenario_directory="$temporary_directory/hooks-package-dispatched"; make_hooks_package "$hooks_scenario_directory/package"
+mkdir -p "$hooks_scenario_directory/package/scripts/claude-hooks" "$hooks_scenario_directory/project/.claude/hooks"
+package_dispatch_project="$hooks_scenario_directory/project"
+printf '#!/usr/bin/env bash\n# hook-events: PreToolUse:Bash PostToolUse:Bash\nexit 0\n' > "$hooks_scenario_directory/package/scripts/claude-hooks/sample-guard.sh"
+printf '#!/usr/bin/env bash\n# hook-events: PreToolUse:Bash PostToolUse:Bash\n# hook-dispatches: sample-guard.sh\nexit 0\n' > "$package_dispatch_project/.claude/hooks/bash-entry.sh"
+printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash .claude/hooks/bash-entry.sh"}]}],"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash .claude/hooks/bash-entry.sh"}]}]}}\n' > "$package_dispatch_project/.claude/settings.json"
+run_scripted "hooks-registered/项目入口点名副本里的钩子就算它注册着" 0 "2 个钩子都注册着（1 个经合并入口分派）" -- \
+  bash "$hooks_scenario_directory/package/scripts/hooks-registered.sh" "$package_dispatch_project"
+run_scripted "hooks-registered/HOOKS_REGISTERED_BREAK=package-dispatch-ignored 必须判红" 1 "没在 settings.json 里注册" "sample-guard.sh  要挂的事件" -- \
+  env HOOKS_REGISTERED_BREAK=package-dispatch-ignored bash "$hooks_scenario_directory/package/scripts/hooks-registered.sh" "$package_dispatch_project"
+printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash .claude/hooks/bash-entry.sh"}]}],"PostToolUse":[{"matcher":"Write","hooks":[{"type":"command","command":"bash .claude/hooks/bash-entry.sh"}]}]}}\n' > "$package_dispatch_project/.claude/settings.json"
+run_scripted "hooks-registered/点名副本钩子的入口没挂全它的事件判红" 1 "sample-guard.sh→PostToolUse:Bash" -- \
+  bash "$hooks_scenario_directory/package/scripts/hooks-registered.sh" "$package_dispatch_project"
+run_scripted "hooks-registered/弄坏开关的值不认要拒绝" 1 "HOOKS_REGISTERED_BREAK 的值不认" -- \
+  env HOOKS_REGISTERED_BREAK=no-such-switch bash "$hooks_scenario_directory/package/scripts/hooks-registered.sh" "$dispatch_project"
 
 # ── 门禁查重：新加的门禁与钩子先对过已有的，不整段抄 ──────
 overlap_repository="$temporary_directory/gate-overlap"; mkdir -p "$overlap_repository/.claude/gate.d" "$overlap_repository/.claude/hooks"
@@ -609,6 +656,44 @@ run_scripted "stage-selftest/并行喂时坏阶段照样红" 1 "30-broken       
   bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d" --jobs 4
 run_scripted "stage-selftest/STAGE_SELFTEST_BREAK=lose-one-result 必须判红" 1 "只收回" "没收回的：10-demo/red" -- \
   env STAGE_SELFTEST_BREAK=lose-one-result bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d" --item 10-demo --jobs 4
+# --item <阶段名>:<样本名> 只喂点名的那几份：同一道里另摆一份期望写错的样本 wrong（有 bad.txt 却期望退 0），
+# 点好样本要绿、计数只算点名的；点 wrong 要红；样本名写错退 2 并列出那一道可点的样本；新形态按用例名点
+stage_selftest_project="$temporary_directory/stage-selftest-sample"
+mkdir -p "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red" "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/green" "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/wrong" "$stage_selftest_project/.claude/gate.d/my-stage"
+printf '#!/usr/bin/env bash\n[[ -f "${1:-.}/bad.txt" ]] && { echo "  拒绝：有 bad.txt"; exit 1; }\necho "  通过：没有 bad.txt"\n' > "$stage_selftest_project/.claude/gate.d/10-demo.sh"
+printf 'exit=1\nwant=有 bad.txt\n' > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red/expect"
+: > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red/bad.txt"
+printf 'exit=0\n' > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/green/expect"
+printf 'exit=0\n' > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/wrong/expect"
+: > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/wrong/bad.txt"
+cp "$stage_selftest_project/.claude/gate.d/10-demo.sh" "$stage_selftest_project/.claude/gate.d/my-stage/my-stage.sh"
+printf '#!/usr/bin/env bash\n# expect-exit: 1\n# expect-want: 有 bad.txt\ntouch bad.txt\n' > "$stage_selftest_project/.claude/gate.d/my-stage/red.case.sh"
+printf '#!/usr/bin/env bash\n# expect-exit: 0\n' > "$stage_selftest_project/.claude/gate.d/my-stage/green.case.sh"
+printf '#!/usr/bin/env bash\n# expect-exit: 0\ntouch bad.txt\n' > "$stage_selftest_project/.claude/gate.d/my-stage/wrong.case.sh"
+run_scripted "stage-selftest/--item 阶段名:样本名 只喂那一份" 0 "点名的 1 份样本判得都对（1 个用例）：10-demo:red；没点名的这一趟不喂" -- \
+  bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d" --item 10-demo.sh:red
+run_scripted "stage-selftest/--item 点几份样本取并集、重复的只算一次" 0 "点名的 2 份样本判得都对（2 个用例）：10-demo:red 10-demo:green" -- \
+  bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d" --item 10-demo:red --item "10-demo:green 10-demo.sh:red"
+run_scripted "stage-selftest/--item 点名判错的那份样本要红" 1 "wrong" "期望退出 0，实测 1" "1 个用例判错（判对 0 个" -- \
+  bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d" --item 10-demo:wrong
+run_scripted "stage-selftest/--item 新形态按用例名点" 0 "点名的 1 份样本判得都对（1 个用例）：my-stage:green" -- \
+  bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d" --item my-stage:green
+run_scripted "stage-selftest/--item 同一道整道点名又点样本时整道喂" 1 "wrong" "期望退出 0，实测 1" -- \
+  bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d" --item 10-demo --item 10-demo:red
+run_scripted "stage-selftest/--item 样本名写错退 2 并列出那一道可点的样本" 2 "--item 10-demo:nope：10-demo 下没有「nope」这份样本" "       10-demo:red" "       10-demo:green" "       10-demo:wrong" -- \
+  bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d" --item 10-demo.sh:nope
+run_scripted "stage-selftest/--item 缺样本名退 2" 2 "--item 10-demo:：10-demo 下没有样本（缺样本名）" "       10-demo:wrong" -- \
+  bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d" --item 10-demo:
+run_scripted "stage-selftest/--item 样本点到不存在的阶段退 2 并列出可点名的阶段" 2 "--item nope:red：" "       10-demo" "       my-stage" -- \
+  bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d" --item nope:red
+run_scripted "stage-selftest/--list-items --item 列出点名那几道的样本" 0 "10-demo:red" "10-demo:green" "10-demo:wrong" "my-stage:green" "my-stage:wrong" -- \
+  bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d" --list-items --item 10-demo --item my-stage
+run_scripted "stage-selftest/STAGE_SELFTEST_BREAK=item-sample-feeds-whole-stage 必须判红" 1 "wrong" "期望退出 0，实测 1" -- \
+  env STAGE_SELFTEST_BREAK=item-sample-feeds-whole-stage bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d" --item 10-demo:red
+run_scripted "stage-selftest/STAGE_SELFTEST_BREAK=item-sample-name-unchecked 必须判红" 1 "wrong" "期望退出 0，实测 1" -- \
+  env STAGE_SELFTEST_BREAK=item-sample-name-unchecked bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d" --item 10-demo:nope
+run_scripted "stage-selftest/点样本时派收对不上照样判红" 1 "派出去 2 条用例，只收回 1 条" "没收回的：10-demo/red" -- \
+  env STAGE_SELFTEST_BREAK=lose-one-result bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d" --item 10-demo:red --item 10-demo:green --jobs 4
 # 用例共用一把锁的阶段：并行喂会撞（证明真的在同时跑），声明串行之后一条一条喂就不撞
 stage_selftest_project="$temporary_directory/stage-selftest-serial"; mkdir -p "$stage_selftest_project/.claude/gate.d/fixtures/40-shared.sh/red" "$stage_selftest_project/.claude/gate.d/fixtures/40-shared.sh/green" "$stage_selftest_project/.claude/gate.d/fixtures/40-shared.sh/third"
 write_shared_lock_stage() { # write_shared_lock_stage <第二行写什么>

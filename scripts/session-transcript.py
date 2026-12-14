@@ -133,6 +133,62 @@ def assistant_texts(transcript_path):
     return texts
 
 
+def lines_from_end(transcript_path, block_size=1 << 20):
+    """从文件尾往前逐行给出（不含换行）。长会话的记录上百 MB，只要最后一段时不整份读。"""
+    try:
+        with open(transcript_path, 'rb') as transcript_file:
+            transcript_file.seek(0, os.SEEK_END)
+            position = transcript_file.tell()
+            remainder = b''
+            while position > 0:
+                read_size = min(block_size, position)
+                position -= read_size
+                transcript_file.seek(position)
+                pieces = (transcript_file.read(read_size) + remainder).split(b'\n')
+                remainder = pieces[0]
+                for piece in reversed(pieces[1:]):
+                    if piece.strip():
+                        yield piece.decode('utf-8', errors='replace')
+            if remainder.strip():
+                yield remainder.decode('utf-8', errors='replace')
+    except OSError:
+        return
+
+
+def is_user_prompt(entry):
+    """用户敲进来的一条提示（不是工具结果、不是 Claude Code 自己插的元信息）。"""
+    if entry.get('type') != 'user' or entry.get('isMeta') is True:
+        return False
+    message = entry.get('message')
+    content = message.get('content') if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return bool(content.strip())
+    return isinstance(content, list) and any(isinstance(block, dict) and block.get('type') == 'text' for block in content) \
+        and not any(isinstance(block, dict) and block.get('type') == 'tool_result' for block in content)
+
+
+def current_turn_assistant_texts(transcript_path):
+    """最近一条用户提示之后 agent 写的每一段文字，按先后排；会话记录里没有用户提示时取整份。"""
+    texts = []
+    for line in lines_from_end(transcript_path):
+        if '"user"' not in line and '"assistant"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if is_user_prompt(entry):
+            break
+        if entry.get('type') == 'assistant':
+            for block in reversed(content_blocks(entry)):
+                if block.get('type') == 'text' and isinstance(block.get('text'), str):
+                    texts.append(block['text'])
+    texts.reverse()
+    return texts
+
+
 def hook_input_object(hook_text):
     """钩子从标准输入给的文本 → JSON 对象；不是 JSON 对象时是 None。"""
     try:

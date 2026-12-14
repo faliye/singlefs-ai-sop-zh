@@ -5,7 +5,7 @@
 
 管这几处：本包的 `install.sh` 与 `scripts/`（含 `scripts/claude-hooks/`、`scripts/githooks/`），
 项目登记的门禁目录（默认 `.claude/gate.d/`），以及项目在 `.claude/preflight-dirs` 里登记的目录——登记的是重型的、要按输入判要不要重跑的那几处：
-实验脚本、实验二进制的源文件放在哪，就登记哪。项目登记的钩子目录（默认 `.claude/hooks/`）、`.claude/scripts/` 与别的轻脚本不写准入与运行条件。每个目录只算它自己那一层，子目录另登记一行。
+实验脚本、实验二进制的源文件放在哪，就登记哪。项目登记的钩子目录（默认 `.claude/hooks/`）、`.claude/scripts/` 与别的轻脚本不写准入与运行条件。每个目录只算它自己那一层，子目录另登记一行；登记目录下拆成 `<名>/main.rs` 的 Rust 装置，`main.rs` 算那一层的脚本，同目录下别的模块文件不算。
 `.claude/preflight-dirs` 一行一条 `<目录>  # 放的是什么`；没有实验的项目也建这个文件，写一行注释说明。
 
 项目要把门禁阶段或钩子挪出 `.claude/` 时，各登记一个文件：门禁目录登记在项目根 `.claude/gate-directory`，

@@ -40,14 +40,25 @@ def report_misjudged_cases(script_name, misjudged_cases, case_count, functions_t
 
 def verify_break_switches(script_path, environment_variable, break_switches):
     """break_switches：开关名 → 打开后必须红在的样本名。全部红在点名处退 0、不打印；否则逐个点名，退 1。"""
-    silent_switches = []
+    # 各开关的自证互不相干，一起起；按开关表的顺序逐个收，收回的个数与派出的对不上就整道红。
+    launched = []
     for switch_name, expected_case_name in break_switches.items():
         switch_environment = dict(os.environ)
         switch_environment[environment_variable] = switch_name
-        switch_run = subprocess.run([sys.executable, os.path.abspath(script_path), "--selftest"], env=switch_environment,
-                                    capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
-        if switch_run.returncode != 1 or f"判错的样本：{expected_case_name}（" not in switch_run.stdout:
-            silent_switches.append((switch_name, expected_case_name, switch_run.returncode))
+        switch_process = subprocess.Popen([sys.executable, os.path.abspath(script_path), "--selftest"], env=switch_environment,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
+        launched.append((switch_name, expected_case_name, switch_process))
+    silent_switches = []
+    collected_count = 0
+    for switch_name, expected_case_name, switch_process in launched:
+        switch_stdout, _ = switch_process.communicate()
+        collected_count += 1
+        if switch_process.returncode != 1 or f"判错的样本：{expected_case_name}（" not in switch_stdout:
+            silent_switches.append((switch_name, expected_case_name, switch_process.returncode))
+    if collected_count != len(break_switches):
+        print(f"  ✗ 弄坏开关派出 {len(break_switches)} 个、收回 {collected_count} 个，对不上")
+        print("     → 怎么办：看 verify_break_switches 的派活与回收两段，修到逐个收回再跑 --selftest。")
+        return 1
     if not silent_switches:
         return 0
     for switch_name, expected_case_name, returncode in silent_switches:

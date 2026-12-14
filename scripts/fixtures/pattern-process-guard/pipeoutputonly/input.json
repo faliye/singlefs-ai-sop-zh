@@ -1,0 +1,1 @@
+{"tool_name": "Bash", "tool_input": {"command": "version=\"$(git describe | tail -1)\" && echo \"$version\""}}

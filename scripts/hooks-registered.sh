@@ -13,6 +13,12 @@
 #      写成 `<事件>:<工具名>` 的，那条注册的 matcher 还要认得这个工具名（空 matcher 与 * 认全部）。
 #   会话检查项：项目有 `.claude/session-checks/` 时，交给 session-checks.py --check-items 判每一项的文件头、执行位与 --selftest
 #      （rules/communication-discipline.md「会话启动与压缩之后的检测」）；没有这个目录不判，成功那句里写明。
+# 由合并入口分派的子判据：文件头写 `# hook-dispatched-by: <入口相对项目根的路径>`，入口文件头写 `# hook-dispatches: <子判据文件名…>`。
+#   子判据本身不用注册，三条都成立才算注册着：入口在 settings.json 里注册着；入口的 hook-dispatches 点名了它；
+#   它 `# hook-events:` 的每个事件（带工具名的照工具名），入口或它自己有一条注册在认得它的 matcher 上（它自己直接注册的照算）。任一条不成立照「没注册」判红，逐条列出缺的是哪一条。
+#   子判据带 `--selftest` 的照跑。
+#   装进来的副本里的钩子改不了自己的文件头：项目钩子目录下的入口在 `# hook-dispatches:` 里点名它，入口的注册就并进它的注册，
+#   再照注册、事件两条判（它直接注册的那几条照算）。
 # 例外：副本里的钩子文件头写了 `# hook-registration: optional <理由>`，项目可以不注册它，
 #   成功那句逐个列出没注册的可选钩子；注册了就照自证、事件两条判。项目自己的钩子写这一行不算数：不用就连文件删掉。
 # 一个钩子都没有时退 77（本次无对象可判），不报绿。有钩子却没有 settings.json 判红：那等于每一个都没注册。
@@ -20,10 +26,18 @@
 # 用法：
 #   hooks-registered.sh [仓根]
 #   HOOKS_REGISTERED_SELFTEST_CACHE=<目录>   只给 scripts/selftest.sh 用：钩子的自证按内容哈希缓存，过了的不重跑
+#   HOOKS_REGISTERED_BREAK=<项>  只给 scripts/selftest-repository-gates.sh 弄坏判据用：
+#     dispatch-unchecked        写了 hook-dispatched-by 的一律算注册着
+#     package-dispatch-ignored  项目入口点名副本里的钩子不算数，那个钩子照只看它自己的注册
+#     own-registrations-ignored 写了 hook-dispatched-by 的子判据，判事件时只看入口的注册，不算它自己直接注册的
 set -uo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
 set +e
+case "${HOOKS_REGISTERED_BREAK:-}" in
+  ""|dispatch-unchecked|package-dispatch-ignored|own-registrations-ignored) ;;
+  *) die "HOOKS_REGISTERED_BREAK 的值不认：${HOOKS_REGISTERED_BREAK}" "只认 dispatch-unchecked、package-dispatch-ignored、own-registrations-ignored；不是在自证里弄坏判据的话，不要设这个变量。" ;;
+esac
 
 PROJECT_ROOT="$(cd "${1:-.}" && pwd)"
 SETTINGS_FILE="$PROJECT_ROOT/.claude/settings.json"
@@ -100,16 +114,86 @@ optional_registration_reason_of() {
   sed -n 's/^# hook-registration:[[:space:]]*optional[[:space:]]\{1,\}//p' "$1" | head -1
 }
 OPTIONAL_REASON_MINIMUM_CHARACTERS=8
+# 注册里有没有一条认得这个事件（可带 :<工具名>）：<注册清单> <事件[:工具名]> → 退 0 表示有
+registrations_cover_event() {
+  local event_name="${2%%:*}" tool_name=''
+  [[ "$2" == *:* ]] && tool_name="${2#*:}"
+  awk -F'\t' -v event="$event_name" -v tool="$tool_name" '
+        $1 == event && (tool == "" || $2 == "" || $2 == "*" || tool ~ ("^(" $2 ")$")) { found = 1 }
+        END { exit !found }' <<<"$1"
+}
+# 子判据经合并入口注册的三条，缺哪条打哪条（「；」隔开），都成立什么都不打：dispatch_problems_of <子判据> <入口相对项目根的路径>
+dispatch_problems_of() {
+  local child_file="$1" dispatcher_relative="$2" child_name dispatcher_file dispatcher_registrations problems=() declared_event
+  child_name="$(basename "$child_file")"
+  dispatcher_file="$PROJECT_ROOT/$dispatcher_relative"
+  if [[ ! -f "$dispatcher_file" ]]; then echo "入口 $dispatcher_relative 不存在"; return 0; fi
+  if ! dispatcher_registrations="$(python3 "$REGISTRATIONS_READER" --for "$(basename "$dispatcher_file")" "$SETTINGS_FILE" 2>&1)"; then
+    echo "入口 $dispatcher_relative 的注册读不出来：$dispatcher_registrations"; return 0
+  fi
+  [[ -n "$dispatcher_registrations" ]] || problems+=("入口 $dispatcher_relative 没在 settings.json 里注册")
+  local dispatched_names
+  dispatched_names="$(sed -n 's/^# hook-dispatches:[[:space:]]*//p' "$dispatcher_file" | head -1 | tr -s ' \t' '\n\n')"
+  if ! grep -Fxq -- "$child_name" <<<"$dispatched_names"; then
+    problems+=("入口 $dispatcher_relative 的 # hook-dispatches: 没点名它")
+  fi
+  if [[ -n "$dispatcher_registrations" ]]; then
+    # 子判据自己在 settings.json 里直接注册的几条照算，与入口的注册合起来判每个事件挂没挂上
+    local own_registrations covering_registrations
+    if ! own_registrations="$(python3 "$REGISTRATIONS_READER" --for "$child_name" "$SETTINGS_FILE" 2>&1)"; then
+      echo "它自己的注册读不出来：$own_registrations"; return 0
+    fi
+    covering_registrations="$dispatcher_registrations"
+    [[ -z "$own_registrations" || "${HOOKS_REGISTERED_BREAK:-}" == own-registrations-ignored ]] || covering_registrations+=$'\n'"$own_registrations"
+    for declared_event in $(hook_events_of "$child_file"); do
+      registrations_cover_event "$covering_registrations" "$declared_event" || problems+=("入口与它自己的注册都没挂在 $declared_event 上")
+    done
+  fi
+  ((${#problems[@]})) || return 0
+  local IFS='；'; echo "${problems[*]}"
+}
+dispatch_failures=(); dispatched_hook_count=0
+# 项目钩子目录下写了 # hook-dispatches: 的入口点名的副本钩子：一项「<副本钩子文件名><制表符><入口文件>」
+package_dispatch_pairs=()
+if [[ -d "$HOOKS_DIRECTORY" && "${HOOKS_REGISTERED_BREAK:-}" != package-dispatch-ignored ]]; then
+  while IFS= read -r dispatcher_file; do
+    [[ -n "$dispatcher_file" ]] || continue
+    for dispatched_name in $(sed -n 's/^# hook-dispatches:[[:space:]]*//p' "$dispatcher_file" | head -1); do
+      [[ -f "$PACKAGE_HOOKS_DIRECTORY/$dispatched_name" ]] && package_dispatch_pairs+=("$dispatched_name"$'\t'"$dispatcher_file")
+    done
+  done < <(find "$HOOKS_DIRECTORY" -maxdepth 1 -type f -exec grep -l '^# hook-dispatches:' {} + | sort)
+fi
 unregistered_hooks=(); failed_selftest_hooks=(); unhooked_events=(); unreadable_registration_hooks=(); optional_unregistered=(); malformed_optional=(); checked_hook_count=0; selftested_hook_count=0
 # 各钩子的自证互不依赖：逐个放后台起，输出各写各的文件，循环之后按起的次序逐个收退出码、回读输出（command-safety.md「并行不许把失败吃掉」）
 selftest_scratch="$(mktemp -d)"; selftest_pids=(); selftest_names=()
 for hook_file in "${hook_files[@]}"; do
   hook_file_name="$(basename "$hook_file")"
   checked_hook_count=$((checked_hook_count + 1))
+  dispatcher_relative="$(sed -n 's/^# hook-dispatched-by:[[:space:]]*//p' "$hook_file" | head -1 | sed 's/[[:space:]]*$//')"
+  if [[ -n "$dispatcher_relative" ]]; then
+    dispatched_hook_count=$((dispatched_hook_count + 1))
+    dispatch_problems=""
+    [[ "${HOOKS_REGISTERED_BREAK:-}" == dispatch-unchecked ]] || dispatch_problems="$(dispatch_problems_of "$hook_file" "$dispatcher_relative")"
+    [[ -z "$dispatch_problems" ]] || dispatch_failures+=("$hook_file_name（经 $dispatcher_relative 分派）：$dispatch_problems")
+  else
   # 读注册失败与「没注册」分开：吞掉的话，这一次读失败的钩子被报成「没在 settings.json 里注册」，出路指错了地方
   if ! hook_registrations="$(python3 "$REGISTRATIONS_READER" --for "$hook_file_name" "$SETTINGS_FILE" 2>/dev/null)"; then
     unreadable_registration_hooks+=("$hook_file_name")
     continue
+  fi
+  # 副本里的钩子被项目入口点名：入口的注册并进它的注册
+  if [[ "$(dirname "$hook_file")" == "$PACKAGE_HOOKS_DIRECTORY" ]]; then
+    dispatched_by_project_entry=0; dispatcher_unreadable=0
+    for package_dispatch_pair in ${package_dispatch_pairs[@]+"${package_dispatch_pairs[@]}"}; do
+      [[ "${package_dispatch_pair%%$'\t'*}" == "$hook_file_name" ]] || continue
+      dispatched_by_project_entry=1
+      if ! dispatcher_registrations="$(python3 "$REGISTRATIONS_READER" --for "$(basename "${package_dispatch_pair#*$'\t'}")" "$SETTINGS_FILE" 2>/dev/null)"; then
+        dispatcher_unreadable=1; break
+      fi
+      [[ -z "$dispatcher_registrations" ]] || hook_registrations+="${hook_registrations:+$'\n'}$dispatcher_registrations"
+    done
+    if [[ $dispatcher_unreadable -eq 1 ]]; then unreadable_registration_hooks+=("$hook_file_name"); continue; fi
+    dispatched_hook_count=$((dispatched_hook_count + dispatched_by_project_entry))
   fi
   if [[ -z "$hook_registrations" ]]; then
     optional_reason="$(optional_registration_reason_of "$hook_file")"
@@ -123,14 +207,9 @@ for hook_file in "${hook_files[@]}"; do
     continue
   fi
   for declared_event in $(hook_events_of "$hook_file"); do
-    event_name="${declared_event%%:*}"; tool_name=''
-    [[ "$declared_event" == *:* ]] && tool_name="${declared_event#*:}"
-    if ! awk -F'\t' -v event="$event_name" -v tool="$tool_name" '
-          $1 == event && (tool == "" || $2 == "" || $2 == "*" || tool ~ ("^(" $2 ")$")) { found = 1 }
-          END { exit !found }' <<<"$hook_registrations"; then
-      unhooked_events+=("$hook_file_name→$declared_event")
-    fi
+    registrations_cover_event "$hook_registrations" "$declared_event" || unhooked_events+=("$hook_file_name→$declared_event")
   done
+  fi
   grep -q -- '--selftest' "$hook_file" || continue
   selftested_hook_count=$((selftested_hook_count + 1))
   run_hook_selftest "$hook_file" > "$selftest_scratch/${#selftest_pids[@]}.out" 2>&1 &
@@ -162,6 +241,16 @@ if ((${#malformed_optional[@]})); then
   bad "${#malformed_optional[@]} 个钩子写了 # hook-registration: optional，理由不到 $OPTIONAL_REASON_MINIMUM_CHARACTERS 个字：${malformed_optional[*]}"   # gate-lint:summary
   howto "在那个钩子文件头写全：# hook-registration: optional <为什么项目可以不注册它>，理由至少 $OPTIONAL_REASON_MINIMUM_CHARACTERS 个字；" \
         "或者在 settings.json 里照它的 # hook-events: 把它注册上。"
+  exit 1
+fi
+if ((${#dispatch_failures[@]})); then
+  bad "${#dispatch_failures[@]} 个由合并入口分派的钩子算不上注册着（照「没注册」判）："   # gate-lint:summary
+  for dispatch_failure in "${dispatch_failures[@]}"; do
+    say "        $dispatch_failure"   # gate-lint:detail
+  done
+  howto "按上面每一条缺的补：入口在 settings.json 里注册上；入口文件头的 # hook-dispatches: 点名这个子判据的文件名；" \
+        "子判据 # hook-events: 里的每个事件，入口都注册在认得它的 matcher 上。" \
+        "不再经入口分派的，删掉子判据文件头的 # hook-dispatched-by:，照它的 # hook-events: 直接注册它。"
   exit 1
 fi
 if ((${#unregistered_hooks[@]})); then
@@ -202,7 +291,7 @@ if [[ -d "$PROJECT_ROOT/.claude/session-checks" ]]; then
   fi
 fi
 if ((${#optional_unregistered[@]})); then
-  ok "$checked_hook_count 个钩子里 $((checked_hook_count - ${#optional_unregistered[@]})) 个注册着，其中 $selftested_hook_count 个的自证通过；${#optional_unregistered[@]} 个可选钩子没注册：${optional_unregistered[*]}；$session_checks_summary"
+  ok "$checked_hook_count 个钩子里 $((checked_hook_count - ${#optional_unregistered[@]})) 个注册着（$dispatched_hook_count 个经合并入口分派），其中 $selftested_hook_count 个的自证通过；${#optional_unregistered[@]} 个可选钩子没注册：${optional_unregistered[*]}；$session_checks_summary"
 else
-  ok "$checked_hook_count 个钩子都注册着，其中 $selftested_hook_count 个的自证通过；$session_checks_summary"
+  ok "$checked_hook_count 个钩子都注册着（$dispatched_hook_count 个经合并入口分派），其中 $selftested_hook_count 个的自证通过；$session_checks_summary"
 fi

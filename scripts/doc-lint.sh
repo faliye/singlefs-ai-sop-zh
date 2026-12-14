@@ -12,6 +12,7 @@
 #                                                样本 projreadoncelocal 判红
 #                           worker-exit          逐文件判的每个并行块一开始就退出；回读发现块没写出计数，整道红：
 #                                                样本 good 判红「并行判的 … 个块没跑完」
+#                           quote-blind          kb 与规范文本之外的 .md 不再挖掉「」里的原话；样本 quotedok 判红
 # 退出码：0 通过；1 判红或判不了。
 #
 # 检查 A–M（判据与堵过的绕法写在各段代码旁）：
@@ -32,14 +33,15 @@
 #
 # 文件头 5 行内独占一行的两张牌：
 #   <!-- doc-lint:rule-definition -->   规则定义文件：正文照查，只把反引号与「」里的举例在比对词表前挖掉
+# kb 与规范文本之外的 .md（records/ 这类）不用贴牌：「」里照抄的原话不比对历史陈述与文风两张词表（I 与 A），「」外照查。
 #   <!-- doc-lint:history-registry -->  kb 里全篇是历史登记的文件（一条一节、节内就是完整历史）：A、D-1、D-2、I 从第一个 `## ` 起不判，
 #                                       等于把 body_of 的停机点从历史节挪到第一个 `## `；D-3、C、E–H、A2 照判，它们不读 body_of 的输出
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
 case "${DOC_LINT_BREAK:-}" in
-  ""|read-once-copy-only|worker-exit) ;;
-  *) die "DOC_LINT_BREAK 的值不认：${DOC_LINT_BREAK}" "只认 read-once-copy-only 与 worker-exit；不是在自证里弄坏判据的话，不要设这个变量。" ;;
+  ""|read-once-copy-only|worker-exit|quote-blind) ;;
+  *) die "DOC_LINT_BREAK 的值不认：${DOC_LINT_BREAK}" "只认 read-once-copy-only、worker-exit 与 quote-blind；不是在自证里弄坏判据的话，不要设这个变量。" ;;
 esac
 
 # `--not-impl` 要在解析项目根之前认出来，不然它被当成项目根拒掉；项目根换成本包目录，这一支跑不到扫描。
@@ -537,6 +539,12 @@ while IFS= read -r document_file; do
   scanned_text="$document_body"
   if [[ $examples_exempted -eq 1 ]]; then
     scanned_text="$(printf '%s\n' "$document_body" | sed -E 's/`[^`]*`//g; s/「[^」]*」//g')"
+  elif ! is_kb_markdown "$document_file" && ! is_agent_definition_path "$document_file" \
+       && [[ "$document_file" != */rules/*.md && "$file_name" != "CLAUDE.md" && "$document_file" != */skills/*/SKILL.md ]] \
+       && [[ "${DOC_LINT_BREAK:-}" != quote-blind ]]; then
+    # kb 与规范文本之外的 .md：「」里是照抄的原话，不能改字，历史陈述与文风两张词表不判它；「」外照判。
+    # 这类文件不跑 D，挖掉的只影响 A 与 I 两张词表。留一对空的「」：整个挖掉的话，引号两边的字会接成词表里的词（进「本次未跑」行 → 进行）。
+    scanned_text="$(printf '%s\n' "$document_body" | sed -E 's/「[^」]*」/「」/g')"
   fi
   file_failed=0
 

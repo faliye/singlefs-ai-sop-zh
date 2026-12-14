@@ -3,6 +3,35 @@
 规则与门禁的版本历史。`CLAUDE.md` 与 `rules/*.md` 不留历史节（design-doc-discipline），
 历史一律记在这里；逐条改动细节见 `git log`，提交信息即变更说明。
 
+## 0.0.79 — 2026-12-14
+
+**新加两节沟通规则「回复与消息用本包的语言」与「转述别人的结论，带出处」，「推测先去核实」扩到断言现状与时长估计；手敲命令拿管道末段 `tail`、`head`、`sed` 的退出码下判断的，执行前拒绝；doc-lint 在 kb 与规范文本之外的 `.md` 不判「」里照抄的原话；钩子可以经项目的合并入口分派。**
+
+规则：
+- `communication-discipline.md`「推测先去核实，再回答」：断言现状的句子同一行写出处，估计还要多久的句子同一行写按什么算的，写不出的写「未验证：」；由 `courtesy-phrase-check.sh` 用 `ASSERTION_PHRASES`、`ASSERTION_EVIDENCE`、`DURATION_ESTIMATE`、`DURATION_BASIS` 判。
+- `communication-discipline.md`：新加一节「回复与消息用本包的语言」：回复、工具调用之间的插话、派给子 agent 的提示、发给别的会话的消息用本包的语言写；`courtesy-phrase-check.sh` 在收工时与每次工具调用之前判，`borrowed-convention-guard.sh` 在派子 agent 与 SendMessage 之前判，判据是 `package-family.py` 的 `other_language_lines`。
+- `communication-discipline.md`：新加一节「转述别人的结论，带出处」：转述子 agent、别的会话的结论同一句写出处，转述用户的话用「」逐字引；`borrowed-convention-guard.sh` 用 `RELAY_PHRASES`、`USER_RELAY_PHRASES` 判。
+- `command-safety.md`「管道里的退出码不是你想要的那个」：手敲的命令由 `pattern-process-guard.sh` 在执行前拒绝，判据是 `pattern-process.py` 的 `PIPE_INTO_RELAY_FILTER`；写了 `pipefail` 或 `PIPESTATUS` 的不判。
+- `writing-discipline.md`、`design-doc-discipline.md`：kb 与规范文本之外的 `.md`，「」里照抄的原话 doc-lint 不判。
+- `preflight-discipline.md`：登记目录下拆成 `<名>/main.rs` 的 Rust 装置，`main.rs` 算那一层的脚本，同目录下别的模块文件不算。
+
+脚本与门禁：
+- `pattern-process.py`（新）：`pattern-process-guard.sh` 的判法挪进来，钩子只转钩子 JSON、带自证，项目把几个钩子并成一个入口时可以直接 import；新加管道末段退出码的判，弄坏开关 `no-pipe-exit`，新样本 12 份（`fixtures/pattern-process-guard/pipe*`）；钩子判的那一支只 source `preflight.sh`。
+- `courtesy-phrase.py`、`claude-hooks/courtesy-phrase-check.sh`：加断言现状、时长估计与语言三样；钩子新挂 PreToolUse（matcher `*`），文件头 `# hook-events: Stop SubagentStop PreToolUse`。**装了本包的项目要在 `.claude/settings.json` 补这条 PreToolUse 注册**，写法在钩子文件头。
+- `borrowed-convention.py`：加转述结论与语言两样判。
+- `package-family.py`：新加 `other_language_lines`、`language_name`。
+- `session-transcript.py`：新加 `lines_from_end`（从文件尾往前读）、`current_turn_assistant_texts`（最近一条用户提示之后的回复与插话）。
+- `hooks-registered.sh`：认合并入口分派的子判据（子判据写 `# hook-dispatched-by:`，入口写 `# hook-dispatches:`），入口注册着、点名了它、挂全它声明的事件才算注册着；项目入口点名副本里的钩子时，入口的注册并进它的注册；新加弄坏开关 `dispatch-unchecked`、`package-dispatch-ignored`、`own-registrations-ignored`。
+- `stage-selftest.sh`：`--item <阶段名>:<样本名>` 只喂点名的样本，`--list-items` 列出可点名的样本；新加弄坏开关 `item-sample-feeds-whole-stage`、`item-sample-name-unchecked`。
+- `lib.sh`：新加 `worktree_unchanged_since`，不经 `gate.sh` 单独起的长阶段也能比开跑与收尾的工作区指纹；`gate.sh` 的阶段「工作区跑的过程中没变」改用它，判红时逐个列出变了的文件。
+- `doc-lint.sh`：kb 与规范文本之外的 `.md`，「」里的原话不比历史陈述与文风两张词表；弄坏开关 `quote-blind`，样本 `quotedok`、`quotedred`。
+- `preflight-lint.py`：登记目录下的 `<名>/main.rs` 照脚本判；弄坏开关 `split-rust-entries`，样本 `split-rust-main`、`split-rust-main-green`。
+- `preflight.py`：条件都满足时不算显示用的路径，每次少问两次 git。
+- `root-entries.py`：新加 `judge_hook_input` 给合并入口在同一进程里调；Bash 命令里没出现登记表文件名时不载入 `gate-overlap.py`。`root-entry-guard.sh` 判的那一支只 source `preflight.sh`。
+- `break-switch-selftest.py`：各开关的自证一起起、按开关表的顺序逐个收，收回的个数对不上整道红。
+- `proc.py`：自证里 wait 超时那一项的外层硬超时从 10 秒降到 3 秒。
+- `selftest.sh`、`selftest-repository-gates.sh`：补上以上各项的用例与弄坏开关的必红用例；样本 settings 补上 courtesy-phrase-check 的 PreToolUse 注册。
+
 ## 0.0.78 — 2026-11-30
 
 **终止的会话从别的会话的会话列表里撤下，用户直接输入时回到列表，由新钩子 `halt-registration.sh` 做；终止后收到别的会话的消息只回一句「已经终止，残留任务你接受」；doc-lint、hooks-registered 与 selftest 提速。**

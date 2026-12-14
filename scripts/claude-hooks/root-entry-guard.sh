@@ -26,13 +26,15 @@
 #   root-entry-guard.sh --selftest  造一个临时项目，核写到没登记的新条目被拒、写进已有的、登记过的与本包自己要放在根下的放行、写登记表要确认、
 #                                   Bash 跑完多出没登记的条目被报、登记过的不报、项目外的不管、输入坏了判不了
 HOOK_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$HOOK_DIRECTORY/../lib.sh"
+# 每一次写文件、每一条 Bash 都要过这里：判的那一支只 source preflight.sh（lib.sh 要查 gawk、定义一批函数，判的时候用不上），自证那一支再 source lib.sh
+source "$HOOK_DIRECTORY/../preflight.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
 JUDGE_SCRIPT="$(cd "$HOOK_DIRECTORY/.." && pwd)/root-entries.py"
 
 if [[ "${1:-}" != "--selftest" ]]; then
   exec python3 "$JUDGE_SCRIPT" --hook
 fi
+source "$HOOK_DIRECTORY/../lib.sh"
 
 selftest_directory="$(mktemp -d)"; trap 'rm -rf "${selftest_directory:?}"' EXIT
 project_directory="$selftest_directory/project"

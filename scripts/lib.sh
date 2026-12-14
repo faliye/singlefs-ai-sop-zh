@@ -324,3 +324,29 @@ worktree_fingerprint() { # worktree_fingerprint <目录> → 树哈希或空
   fi
   rm -rf "${fingerprint_directory:?}"
 }
+
+# 跑的过程中工作区变没变：开跑时记 start="$(worktree_fingerprint "$ROOT")"，收尾时调
+#   worktree_unchanged_since <目录> "$start" <这一段的名字>
+# gate.sh 的整轮用它；不经 gate.sh 单独起的长阶段也用它。
+# 返回 0 没变；1 变了（判红，逐个列出变了的文件，多于 WORKTREE_CHANGE_LIST_LIMIT 个的报余下个数）；
+# 2 判不了（不是 git 仓或取不到指纹，用 report_not_run 报，不算通过）。
+WORKTREE_CHANGE_LIST_LIMIT=20
+worktree_unchanged_since() {
+  local root="$1" start_fingerprint="$2" part_name="$3" end_fingerprint changed_files changed_count
+  end_fingerprint="$(worktree_fingerprint "$root")"
+  if [[ -z "$start_fingerprint" || -z "$end_fingerprint" ]]; then
+    report_not_run "${part_name}跑的过程中工作区变没变：不是 git 仓，或取不到工作区指纹"
+    return 2
+  fi
+  if [[ "$start_fingerprint" == "$end_fingerprint" ]]; then
+    ok "${part_name}开跑与收尾的工作区指纹相同（${start_fingerprint:0:12}）：读到的是同一版"
+    return 0
+  fi
+  changed_files="$(git -C "$root" diff-tree -r --no-renames --name-status "$start_fingerprint" "$end_fingerprint" 2>&1)"
+  changed_count="$(grep -c . <<<"$changed_files")"
+  bad "${part_name}跑的这段时间里工作区变了（开跑 ${start_fingerprint:0:12}，收尾 ${end_fingerprint:0:12}，变了 $changed_count 个文件）：读到的不一定是同一版，这一趟的结论不对应任何一版"
+  printf '%s\n' "$changed_files" | head -n "$WORKTREE_CHANGE_LIST_LIMIT" | sed 's/^/      /'
+  if (( changed_count > WORKTREE_CHANGE_LIST_LIMIT )); then echo "      余下 $((changed_count - WORKTREE_CHANGE_LIST_LIMIT)) 个没列出"; fi
+  howto "等自己与别的会话的改动都停下再跑一遍；几个会话共写一个仓时，在不会被人改的快照上跑（gate.sh --staged 用临时 worktree，单独起的阶段自己拷一份出去跑）。"
+  return 1
+}

@@ -706,20 +706,13 @@ fi
 # ── 跑的过程中工作区变没变 ───────────────────────────
 # 门禁的结论只对它读到的那一版成立。跑的过程中有人改文件（自己还在改，或别的会话在改），
 # 前面的阶段读旧版、后面的阶段读新版，汇总出来的红绿不对应任何一版，而输出里看不出来。
-END_WORKTREE_FINGERPRINT="$(worktree_fingerprint "$ROOT")"
-if [[ -z "$START_WORKTREE_FINGERPRINT" || -z "$END_WORKTREE_FINGERPRINT" ]]; then
-  NOT_RUN+=("工作区跑的过程中没变  本次未检查：不是 git 仓，或取不到工作区指纹")
-else
-  head1 "工作区跑的过程中没变"
-  if [[ "$START_WORKTREE_FINGERPRINT" == "$END_WORKTREE_FINGERPRINT" ]]; then
-    ok "开跑与收尾的工作区指纹相同（${START_WORKTREE_FINGERPRINT:0:12}）：各阶段读到的是同一版"
-    record "工作区跑的过程中没变" PASS
-  else
-    bad "门禁跑的这段时间里工作区变了（开跑 ${START_WORKTREE_FINGERPRINT:0:12}，收尾 ${END_WORKTREE_FINGERPRINT:0:12}）：各阶段读到的不一定是同一版，这一轮的结论不对应任何一版"
-    howto "等自己与别的会话的改动都停下再跑一遍；几个会话共写一个仓时跑 bash .claude/scripts/gate.sh --staged，它在临时 worktree 上跑一个不会被人改的快照。"
-    record "工作区跑的过程中没变" FAIL
-  fi
-fi
+head1 "工作区跑的过程中没变"
+worktree_status=0; worktree_unchanged_since "$ROOT" "$START_WORKTREE_FINGERPRINT" "门禁" || worktree_status=$?
+case $worktree_status in
+  0) record "工作区跑的过程中没变" PASS ;;
+  1) record "工作区跑的过程中没变" FAIL ;;
+  *) NOT_RUN+=("工作区跑的过程中没变  本次未检查：不是 git 仓，或取不到工作区指纹") ;;
+esac
 
 # ── 这一轮建的临时文件，跑完删了没有 ─────────────────
 # 判据见 rules/command-safety.md「测试镜像一律放临时目录」：别的阶段都绿时剩下的判红，由 gate_exit_guard 替它们删掉；

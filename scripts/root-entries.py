@@ -18,7 +18,7 @@
       另判登记表本身：行写坏了（没写理由、理由太短、名字带 /、重复），或登记的条目不在、也不被 .gitignore 覆盖，判红。
       被忽略的条目不判：--staged 的临时树里它们本来就不在，判了两种跑法就对不上。它们只有钩子看得到。
   root-entries.py --hook
-      Claude Code 钩子的判定（从 stdin 读钩子 JSON）：
+      Claude Code 钩子的判定（从 stdin 读钩子 JSON；在别的 python 里 import 进来调 judge_hook_input 也一样判，用法见它的说明）：
         PreToolUse 的 Write / Edit / MultiEdit / NotebookEdit：要写的路径落在项目根下一个还不存在、也没登记的条目里，拒绝（退 2）；
           写的是登记表本身，要用户在界面上确认（stdout 打 permissionDecision 为 ask 的 JSON，退 0）。
         PreToolUse 的 Bash：命令写到登记表（认法与 gate-overlap.py 的 bash_write_targets 同一份），要用户确认；
@@ -32,7 +32,9 @@
 管不到的：用户同意没有、理由成不成立，靠 review；被 .gitignore 忽略的条目，门禁不判；
   Bash 里建的，钩子在命令跑完之后才报；Bash 写登记表的写法拼在变量里、写在解释器里的，认不出，不要求确认。
 """
+import contextlib
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -231,6 +233,9 @@ def judge_bash_before(project_root, tool_input, state_directory, session_id, too
     command = tool_input.get('command')
     if not isinstance(command, str) or not command.strip():
         return EXIT_PASSED
+    # 写到登记表的命令里一定出现它的文件名（拼在变量里的本来就认不出）；不出现就不载入 gate-overlap.py，它载入一次要二三十毫秒
+    if os.path.basename(REGISTRY_RELATIVE_PATH) not in command:
+        return EXIT_PASSED
     gate_overlap = load_package_module('gate_overlap', 'gate-overlap.py')
     if any(is_registry_path(project_root, target) for target in gate_overlap.bash_write_targets(command, project_root)):
         return ask_user(registry_change_reason(project_root))
@@ -271,6 +276,22 @@ def judge_hook(hook_text, state_directory):
         hook_input = json.loads(hook_text)
     except ValueError:
         hook_input = None
+    return judge_parsed_hook(hook_input, state_directory)
+
+
+def judge_hook_input(hook_input, state_directory=None):
+    """给别的 python 在同一个进程里调（项目把几个钩子并成一个入口时）：判一份解析好的钩子输入 → (退出码, 标准输出, 标准错误)。
+
+    退出码与 --hook 相同：放行 0（要用户确认时标准输出是 permissionDecision 为 ask 的 JSON）、拦下 2、判不了 1。
+    state_directory 不给时取 ROOT_ENTRY_GUARD_STATE_DIRECTORY，再没有取 DEFAULT_STATE_DIRECTORY；PreToolUse 与 PostToolUse 两次要给同一个。
+    """
+    captured_stdout, captured_stderr = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(captured_stdout), contextlib.redirect_stderr(captured_stderr):
+        exit_code = judge_parsed_hook(hook_input, state_directory or os.environ.get('ROOT_ENTRY_GUARD_STATE_DIRECTORY') or DEFAULT_STATE_DIRECTORY)
+    return exit_code, captured_stdout.getvalue(), captured_stderr.getvalue()
+
+
+def judge_parsed_hook(hook_input, state_directory):
     if not isinstance(hook_input, dict):
         return hook_not_judged('钩子输入不是 JSON 对象（看一眼 .claude/settings.json 里它是不是挂在 PreToolUse / PostToolUse 上）')
     session_directory = hook_input.get('cwd') if isinstance(hook_input.get('cwd'), str) else ''

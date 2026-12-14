@@ -265,6 +265,8 @@ run_scripted "doc-lint/DOC_LINT_BREAK=read-once-copy-only 必须判红" 1 "CLAUD
   env DOC_LINT_LANG=zh DOC_LINT_BREAK=read-once-copy-only bash "$SCRIPTS/doc-lint.sh" "$fixtures_directory/doc-lint/projreadoncelocal"
 run_scripted "doc-lint/DOC_LINT_BREAK=worker-exit 必须判红" 1 "并行判的" "个块没跑完" -- \
   env DOC_LINT_LANG=zh DOC_LINT_BREAK=worker-exit bash "$SCRIPTS/doc-lint.sh" "$fixtures_directory/doc-lint/good"
+run_scripted "doc-lint/DOC_LINT_BREAK=quote-blind 必须判红" 1 "records/note.md:3  翻译腔：「进行/予以/加以 + 动词」" -- \
+  env DOC_LINT_LANG=zh DOC_LINT_BREAK=quote-blind bash "$SCRIPTS/doc-lint.sh" "$fixtures_directory/doc-lint/quotedok"
 run_scripted "doc-lint/弄坏开关的值不认要拒绝" 1 "DOC_LINT_BREAK 的值不认" -- \
   env DOC_LINT_LANG=zh DOC_LINT_BREAK=no-such-switch bash "$SCRIPTS/doc-lint.sh" "$fixtures_directory/doc-lint/good"
 
@@ -431,30 +433,32 @@ collect_fixtures
 # 弄坏开关：命令位置不认 coproc 时，样本 coprocpgrep 漏判，自证必须红。
 run_scripted "pattern-process-guard/PATTERN_PROCESS_GUARD_BREAK=no-coproc 必须判红" 1 "coprocpgrep: 期望退出码 2，实际 0" -- \
   env PATTERN_PROCESS_GUARD_BREAK=no-coproc bash "$SCRIPTS/claude-hooks/pattern-process-guard.sh" --selftest
+run_scripted "pattern-process-guard/PATTERN_PROCESS_GUARD_BREAK=no-pipe-exit 必须判红" 1 "pipetailrc: 期望退出码 2，实际 0" -- \
+  env PATTERN_PROCESS_GUARD_BREAK=no-pipe-exit bash "$SCRIPTS/claude-hooks/pattern-process-guard.sh" --selftest
 run_scripted "pattern-process-guard/弄坏开关的值不认要拒绝" 1 "PATTERN_PROCESS_GUARD_BREAK 的值不认" -- \
   env PATTERN_PROCESS_GUARD_BREAK=no-such-switch bash "$SCRIPTS/claude-hooks/pattern-process-guard.sh" --selftest
-# 判不了照放，但要留一行「这条命令没判」：拷两份钩子与它 source 的库，一份把判据的 grep 弄坏（括号不配对），一份让抽命令行的 python 起不来。
+# 判不了照放，但要留一行「这条命令没判」：拷两份钩子、判法与库，一份把 lib.sh 里的判据弄坏（括号不配对，编译不了），一份让判法 pattern-process.py 起不来。
 # 用例先核弄坏的那一处真改到了，没改到就退 3，不让它空测。
 pattern_guard_unjudged_copy="$temporary_directory/pattern-guard-unjudged"
 for pattern_guard_unjudged_kind in grep python; do
   mkdir -p "$pattern_guard_unjudged_copy/$pattern_guard_unjudged_kind/claude-hooks"
-  cp "$SCRIPTS/lib.sh" "$SCRIPTS/preflight.py" "$SCRIPTS/preflight.sh" "$SCRIPTS/proc.py" "$pattern_guard_unjudged_copy/$pattern_guard_unjudged_kind/"
+  cp "$SCRIPTS/lib.sh" "$SCRIPTS/preflight.py" "$SCRIPTS/preflight.sh" "$SCRIPTS/proc.py" "$SCRIPTS/pattern-process.py" "$pattern_guard_unjudged_copy/$pattern_guard_unjudged_kind/"
   cp "$SCRIPTS/claude-hooks/pattern-process-guard.sh" "$pattern_guard_unjudged_copy/$pattern_guard_unjudged_kind/claude-hooks/"
 done
 sed -i "s/'pgrep(/'pgrep((/" "$pattern_guard_unjudged_copy/grep/lib.sh"
-sed -i 's/^import json, os, re, shlex, sys$/&, selftest_missing_module/' "$pattern_guard_unjudged_copy/python/claude-hooks/pattern-process-guard.sh"
+sed -i 's/^import json, os, re, shlex, sys$/&, selftest_missing_module/' "$pattern_guard_unjudged_copy/python/pattern-process.py"
 pattern_guard_unjudged_case='grep -qF -- "$1" "$2" || { echo "没改坏到「$1」那一处，这条用例什么也没测"; exit 3; }; bash "$3" < "$4"'
-run_scripted "pattern-process-guard/判据的 grep 出错时放行并留一行" 1 "判据的 grep 出错（退出码 2），这条命令没判" -- \
+run_scripted "pattern-process-guard/判据编译不了时放行并留一行" 1 "判据出错（编译不了" "这条命令没判" -- \
   bash -c "$pattern_guard_unjudged_case" unjudged_case "'pgrep((" "$pattern_guard_unjudged_copy/grep/lib.sh" \
     "$pattern_guard_unjudged_copy/grep/claude-hooks/pattern-process-guard.sh" "$fixtures_directory/pattern-process-guard/coprocpgrep/input.json"
 run_scripted "pattern-process-guard/PATTERN_PROCESS_GUARD_BREAK=quiet-unjudged 时判据出错一声不响放行" 0 -- \
   env PATTERN_PROCESS_GUARD_BREAK=quiet-unjudged bash -c "$pattern_guard_unjudged_case" unjudged_case "'pgrep((" "$pattern_guard_unjudged_copy/grep/lib.sh" \
     "$pattern_guard_unjudged_copy/grep/claude-hooks/pattern-process-guard.sh" "$fixtures_directory/pattern-process-guard/coprocpgrep/input.json"
-run_scripted "pattern-process-guard/抽命令行的 python 出错时放行并留一行" 1 "从钩子输入里抽要判的命令行时出错（python 退出码 1），这条命令没判" -- \
-  bash -c "$pattern_guard_unjudged_case" unjudged_case "selftest_missing_module" "$pattern_guard_unjudged_copy/python/claude-hooks/pattern-process-guard.sh" \
+run_scripted "pattern-process-guard/判法自己出错时放行并留一行" 1 "自己出错了（python 退出码 1），这条命令没判" -- \
+  bash -c "$pattern_guard_unjudged_case" unjudged_case "selftest_missing_module" "$pattern_guard_unjudged_copy/python/pattern-process.py" \
     "$pattern_guard_unjudged_copy/python/claude-hooks/pattern-process-guard.sh" "$fixtures_directory/pattern-process-guard/coprocpgrep/input.json"
-run_scripted "pattern-process-guard/PATTERN_PROCESS_GUARD_BREAK=quiet-unjudged 时 python 出错照报成不是 JSON" 1 "钩子输入不是 JSON 对象" -- \
-  env PATTERN_PROCESS_GUARD_BREAK=quiet-unjudged bash -c "$pattern_guard_unjudged_case" unjudged_case "selftest_missing_module" "$pattern_guard_unjudged_copy/python/claude-hooks/pattern-process-guard.sh" \
+run_scripted "pattern-process-guard/PATTERN_PROCESS_GUARD_BREAK=quiet-unjudged 时判法出错照报成不是 JSON" 1 "钩子输入不是 JSON 对象" -- \
+  env PATTERN_PROCESS_GUARD_BREAK=quiet-unjudged bash -c "$pattern_guard_unjudged_case" unjudged_case "selftest_missing_module" "$pattern_guard_unjudged_copy/python/pattern-process.py" \
     "$pattern_guard_unjudged_copy/python/claude-hooks/pattern-process-guard.sh" "$fixtures_directory/pattern-process-guard/coprocpgrep/input.json"
 
 # ════ discarded-output-count-check（会话钩子，只记不拒）═══════
@@ -522,9 +526,9 @@ head1 "门禁自证：proc.py 的判别力"
 run_scripted "proc/自证通过" 0 "proc.py 自证通过" -- python3 "$SCRIPTS/proc.py" --selftest
 run_scripted "proc/PROC_BREAK=ancestors 必须判红" 1 "find 列出了发出这条命令的进程自己" -- \
   env PROC_BREAK=ancestors python3 "$SCRIPTS/proc.py" --selftest
-# 这一例故意空等 10 秒（proc.py 自证里外层 subprocess 的超时）：它验的就是「超时逻辑被破坏之后 wait 不返回」，
+# 这一例故意空等 3 秒（proc.py 自证里外层 subprocess 的超时 WAIT_HARD_TIMEOUT_SECONDS）：它验的就是「超时逻辑被破坏之后 wait 不返回」，
 # 并行治不了它。
-run_scripted "proc/PROC_BREAK=timeout 必须判红" 1 "10 秒没返回" -- \
+run_scripted "proc/PROC_BREAK=timeout 必须判红" 1 "3 秒没返回" -- \
   env PROC_BREAK=timeout python3 "$SCRIPTS/proc.py" --selftest
 run_scripted "proc/PROC_BREAK=stopself 必须判红" 1 "stop 停自己的祖先应当拒绝" -- \
   env PROC_BREAK=stopself python3 "$SCRIPTS/proc.py" --selftest
@@ -537,6 +541,10 @@ for fixture_directory in "$fixtures_directory"/preflight-lint/*/; do
   spawn_fixture "preflight-lint/$(basename "$fixture_directory")" "$fixture_directory" python3 "$SCRIPTS/preflight-lint.py" "$fixture_directory"
 done
 collect_fixtures
+# 弄坏开关 split-rust-entries：登记目录下的 <名>/main.rs 不再算那一层的脚本。样本 split-rust-main 判红靠的就是这一条，
+# 开关打开后它必须判不到（退 77），否则那个红样本盯的不是「拆开的 Rust 入口照判」。
+run_scripted "preflight-lint/弄坏开关 split-rust-entries：拆开的 Rust 入口判不到" 77 "本次无对象可判" -- \
+  env PREFLIGHT_LINT_BREAK=split-rust-entries python3 "$SCRIPTS/preflight-lint.py" "$fixtures_directory/preflight-lint/split-rust-main"
 
 # 本包自己的默认范围：install.sh、scripts/、scripts/claude-hooks/、scripts/githooks/ 四处都要扫到，排除表指到的每一份都要在。
 make_preflight_package() { # make_preflight_package <目录>：只带判条件那几份真脚本的最小包
@@ -1316,7 +1324,7 @@ run_scripted "gate/本地阶段也交给两个 lint" 1 "90-nakeddie.sh:3  拒绝
 gate_scenario_directory="$temporary_directory/gate-worktree-changed"; make_gate_package "$gate_scenario_directory/package"; make_staged_project "$gate_scenario_directory/project"
 printf '#!/usr/bin/env bash\n# gate-stage: 中途改文件\ncd "${1:-.}" || exit 2\nprintf "跑到一半有人改了\\n" >> kb/b.md\necho "  ✓ 改了 1 个文件"\n' > "$gate_scenario_directory/project/.claude/gate.d/60-edit-midway.sh"
 git -C "$gate_scenario_directory/project" add -A && git -C "$gate_scenario_directory/project" -c user.name=t -c user.email=t@t commit -qm 加一个中途改文件的阶段
-run_scripted "gate/跑的过程中工作区变了要判红" 1 "门禁跑的这段时间里工作区变了" 门禁未通过 -- bash "$gate_scenario_directory/package/scripts/gate.sh" "$gate_scenario_directory/project"
+run_scripted "gate/跑的过程中工作区变了要判红" 1 "门禁跑的这段时间里工作区变了" "M	kb/b.md" 门禁未通过 -- bash "$gate_scenario_directory/package/scripts/gate.sh" "$gate_scenario_directory/project"
 # 反面：跑的过程中只暂存、不改内容，不算工作区变了（指纹用临时索引算，与暂存区无关）。
 # 少了这一例，指纹换成「git status 的输出」这种会被别的会话暂存搅动的算法也照样全绿。
 gate_scenario_directory="$temporary_directory/gate-worktree-staged-only"; make_gate_package "$gate_scenario_directory/package"; make_staged_project "$gate_scenario_directory/project"
@@ -1338,6 +1346,19 @@ fingerprint_repository="$temporary_directory/fingerprint-index"; mkdir -p "$fing
 printf '甲\n' > "$fingerprint_repository/a.md"; git -C "$fingerprint_repository" add a.md; git -C "$fingerprint_repository" -c user.name=t -c user.email=t@t commit -qm a
 printf '改了没暂存\n' >> "$fingerprint_repository/a.md"; printf '没跟踪\n' > "$fingerprint_repository/b.md"
 run_scripted "lib/工作区指纹不碰真索引" 0 "调用前后 git status 相同" -- "${fingerprint_index_check[@]}" "$SCRIPTS" "$fingerprint_repository"
+# 单独起的阶段（不经 gate.sh）也比开跑与收尾的指纹：中途改了文件判红并列出那个文件，没改放行，不是 git 仓报本次未跑
+worktree_watch_check=(bash -c '
+  source "$1/lib.sh"; repository="$2"; start="$(worktree_fingerprint "$repository")"
+  [[ "$3" == edit ]] && printf "跑到一半有人改了\n" >> "$repository/a.md"
+  worktree_unchanged_since "$repository" "$start" "长阶段"' worktree_watch_check)
+for worktree_watch_repository in worktree-watch-edit worktree-watch-none; do
+  mkdir -p "$temporary_directory/$worktree_watch_repository"; git -C "$temporary_directory/$worktree_watch_repository" init -q
+  printf '甲\n' > "$temporary_directory/$worktree_watch_repository/a.md"
+done
+run_scripted "lib/单独起的阶段中途改了文件要判红" 1 "长阶段跑的这段时间里工作区变了" "M	a.md" -- "${worktree_watch_check[@]}" "$SCRIPTS" "$temporary_directory/worktree-watch-edit" edit
+run_scripted "lib/单独起的阶段没改文件放行" 0 "长阶段开跑与收尾的工作区指纹相同" -- "${worktree_watch_check[@]}" "$SCRIPTS" "$temporary_directory/worktree-watch-none" none
+mkdir -p "$temporary_directory/not-a-repository"
+run_scripted "lib/不是 git 仓报本次未跑" 2 "本次未跑" -- "${worktree_watch_check[@]}" "$SCRIPTS" "$temporary_directory/not-a-repository" none
 
 # ── gate.sh：这一轮各阶段在 TMPDIR 里建了、跑完没删的要判红（rules/command-safety.md「测试镜像一律放临时目录」）──
 # 外面给门禁一个空的 TMPDIR，跑完再看它：门禁要替阶段删掉留下的，自己这一轮的临时目录也不许留；
