@@ -14,7 +14,7 @@
 
 判据：to 去掉行尾的 ` [ref]` 之后，长得像一个会话的名字，而 Claude Code 的会话登记里没有一个进程还在的会话对得上它 ⇒ 拒绝。
   像会话的名字：`(编号) 标题`；`<目录名>-<编号>`（目录名是登记里某个会话的工作目录名、这次的工作目录名，
-    或会话记录目录 $CLAUDE_CONFIG_DIR/projects 下某个目录名的末段）；会话 ID（UUID）。
+    或会话记录目录 $CLAUDE_CONFIG_DIR/projects 下某个目录名以 `-` 切开的任一段末尾，目录名本身带 `-` 的也认得出）；会话 ID（UUID）。
   对得上：名字逐字相同；或者编号相同（标题会改，编号不变）；或者会话 ID 相同。
   进程还在：登记里的 pid 在 /proc 下有目录。
   别的 to（子 agent 名、队友名、main、agentId）不判，放行。
@@ -101,8 +101,10 @@ def directory_names(all_registrations: list, cwd) -> set:
         project_entries = os.listdir(projects_directory())
     except OSError:
         project_entries = []
+    # 会话记录目录名是把工作目录路径里的 / 换成 - 得来的，倒推不出目录名从哪一个 - 起：每一个 - 之后的末尾都收
     for entry in project_entries:
-        names.add(entry.rsplit("-", 1)[-1])
+        entry_parts = entry.split("-")
+        names.update("-".join(entry_parts[start:]) for start in range(1, len(entry_parts)))
     names.discard("")
     return names
 
@@ -199,7 +201,7 @@ def run_selftest_cases() -> list:
     return misjudged_cases
 
 
-HOOK_PATH_COUNT = 5
+HOOK_PATH_COUNT = 6
 
 
 def run_hook_cases() -> list:
@@ -227,6 +229,8 @@ def run_hook_cases() -> list:
 
         expect("钩子：正在跑的会话放行", send("(85) 门禁优化 [4fcd5f]"), EXIT_PASS)
         expect("钩子：停了的会话拒绝", send("(12) 已经停了"), EXIT_REJECT)
+        os.makedirs(os.path.join(scratch_directory, "projects", "-work-old-sop-zh"))
+        expect("钩子：目录名带连字符的停了的默认名拒绝", send("old-sop-zh-7a"), EXIT_REJECT)
         expect("钩子：别的工具不判", json.dumps({"tool_name": "Agent", "tool_input": {"prompt": "x"}}), EXIT_PASS)
         expect("钩子：输入不是 JSON 对象判不了", "[1]", EXIT_UNJUDGED)
         expect("钩子：登记目录读不了判不了", send("(12) 已经停了"), EXIT_UNJUDGED,

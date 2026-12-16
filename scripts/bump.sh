@@ -46,8 +46,8 @@ done
 [[ -f "$I18N_FILE" ]] || die "缺 I18N" \
   "I18N 声明了语言族与已发布的语言，没有它就不知道要升哪几个仓。" \
   "从参照仓拷一份过来，或照 README 的「多语言」一节新建。"
-FAMILY="$(sed -n 's/^family=//p' "$I18N_FILE")"
-LANGUAGES="$(sed -n 's/^languages=//p' "$I18N_FILE")"
+FAMILY="$(package_i18n_value family)"
+LANGUAGES="$(package_i18n_value languages)"
 OLD_VERSION="$(cat "$PACKAGE_ROOT/VERSION" 2>/dev/null || echo '?')"
 
 head1 "升版本 $OLD_VERSION → $NEW_VERSION"

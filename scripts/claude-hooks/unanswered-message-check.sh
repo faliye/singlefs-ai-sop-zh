@@ -16,12 +16,6 @@
 #
 #   unanswered-message-check.sh             从 stdin 读钩子的 JSON
 #   unanswered-message-check.sh --selftest  转给 unanswered-message.py --selftest：红绿样本、整条钩子路径、弄坏开关
-HOOK_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$HOOK_DIRECTORY/../lib.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
-JUDGE_SCRIPT="$(cd "$HOOK_DIRECTORY/.." && pwd)/unanswered-message.py"
-
-if [[ "${1:-}" == "--selftest" ]]; then
-  exec python3 "$JUDGE_SCRIPT" --selftest
-fi
-exec python3 "$JUDGE_SCRIPT" --hook
+exec_hook_judge unanswered-message.py "$@"

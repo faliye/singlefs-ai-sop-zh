@@ -57,9 +57,9 @@ BREAK_SWITCHES = {
     "dead-process-restored": "进程已经退出的只删留底",
 }
 
-HALT_SKILL = re.compile(r"^(?:[\w.-]+:)?halt$")
-HALT_COMMAND = re.compile(r"^\s*(?:<command-name>\s*)?/(?:[\w.-]+:)?halt(?:\s|<|$)")
-NOT_FROM_USER = re.compile(r"^\s*(?:<cross-session-message\b|<task-notification\b|\[SYSTEM NOTIFICATION|Another Claude session sent a message)")
+# 终止与「用户直接输入」的认法与收工钩子共用一份（session-transcript.py）
+HALT_SKILL = SESSION_TRANSCRIPT.HALT_SKILL
+HALT_COMMAND = SESSION_TRANSCRIPT.HALT_COMMAND
 
 
 def break_switch() -> str:
@@ -164,7 +164,7 @@ def judge_hook(hook_text: str) -> int:
         prompt = hook_input.get("prompt") if isinstance(hook_input.get("prompt"), str) else ""
         if HALT_COMMAND.match(prompt):
             return unregister(session_id)
-        if NOT_FROM_USER.match(prompt) and break_switch() != "peer-message-wakes":
+        if not SESSION_TRANSCRIPT.is_direct_user_input(prompt) and break_switch() != "peer-message-wakes":
             return EXIT_PASS
         return restore(session_id)
     return EXIT_PASS

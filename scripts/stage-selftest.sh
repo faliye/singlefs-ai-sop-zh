@@ -96,19 +96,12 @@ fixtures_directory="$gate_directory/fixtures"
 # 两份路径分别存，报告时按它属于哪种形态取用例的来源。阶段名两种形态都不带 .sh（--item 写了 .sh 的照认）；
 # 旧形态的样本目录仍按阶段文件名（带 .sh）找，存在 STAGE_FIXTURE_NAMES 里。两种形态撞了名的判红。
 STAGE_NAMES=(); STAGE_PATHS=(); STAGE_FORMS=(); STAGE_FIXTURE_NAMES=()
-while IFS= read -r stage_file; do
+# 找阶段的找法在 lib.sh 的 local_stage_files，gate.sh 跑的也是这几道
+while IFS=$'\t' read -r stage_form stage_file; do
   [[ -n "$stage_file" ]] || continue
-  STAGE_NAMES+=("$(basename "$stage_file" .sh)"); STAGE_PATHS+=("$stage_file"); STAGE_FORMS+=(flat)
-  STAGE_FIXTURE_NAMES+=("$(basename "$stage_file")")
-done < <(find "$gate_directory" -maxdepth 1 -name '*.sh' \( -type f -o -type l \) | sort)
-while IFS= read -r stage_file; do
-  [[ -n "$stage_file" ]] || continue
-  stage_directory_name="$(basename "$(dirname "$stage_file")")"
-  stage_file_name="$(basename "$stage_file" .sh)"
-  [[ "$stage_directory_name" == "$stage_file_name" ]] || continue
-  STAGE_NAMES+=("$stage_file_name"); STAGE_PATHS+=("$stage_file"); STAGE_FORMS+=(nested)
-  STAGE_FIXTURE_NAMES+=("")
-done < <(find "$gate_directory" -mindepth 2 -maxdepth 2 -name '*.sh' \( -type f -o -type l \) | sort)
+  STAGE_NAMES+=("$(basename "$stage_file" .sh)"); STAGE_PATHS+=("$stage_file"); STAGE_FORMS+=("$stage_form")
+  if [[ "$stage_form" == flat ]]; then STAGE_FIXTURE_NAMES+=("$(basename "$stage_file")"); else STAGE_FIXTURE_NAMES+=(""); fi
+done < <(local_stage_files "$gate_directory")
 duplicated_stage_names="$(printf '%s\n' ${STAGE_NAMES[@]+"${STAGE_NAMES[@]}"} | sort | uniq -d)"
 if [[ -n "$duplicated_stage_names" ]]; then
   bad "$gate_directory 下有同名的阶段（扁平的 <名>.sh 与嵌套的 <名>/<名>.sh 撞了）：$(tr '\n' ' ' <<<"$duplicated_stage_names")"

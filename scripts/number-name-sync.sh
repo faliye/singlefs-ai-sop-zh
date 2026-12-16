@@ -30,37 +30,6 @@ if ! cd "$REPOSITORY_ROOT" 2>/dev/null; then
 fi
 shift 2>/dev/null || true
 
-# kb 目录登记（rules/kb-discipline.md）：.claude/kb-directories 一行一条，相对项目根，`#` 后写理由；
-# 没有这份文件时就是默认的 .claude/kb。
-# gate-overlap:copy-kept lib.sh 的 kb_directories 判法相同，这里不调它：这份脚本只声明 run-condition: command python3，
-# source lib.sh 会额外带上它对 GNU awk 的硬要求，给这一道加一个它没声明过的环境依赖。
-KB_DIRECTORIES=()
-if [[ -f .claude/kb-directories ]]; then
-  kb_line_number=0
-  while IFS= read -r kb_raw_line || [[ -n "$kb_raw_line" ]]; do
-    kb_line_number=$((kb_line_number + 1))
-    kb_stripped="${kb_raw_line#"${kb_raw_line%%[![:space:]]*}"}"
-    [[ -z "$kb_stripped" || "$kb_stripped" == \#* ]] && continue
-    kb_path="${kb_raw_line%%#*}"; kb_path="${kb_path%"${kb_path##*[![:space:]]}"}"; kb_path="${kb_path#"${kb_path%%[![:space:]]*}"}"
-    kb_reason="${kb_raw_line#*#}"
-    if [[ "$kb_raw_line" != *'#'* || -z "${kb_reason//[[:space:]]/}" || -z "$kb_path" ]]; then
-      echo "  ✗ .claude/kb-directories:$kb_line_number 没写理由，或路径是空的：$kb_raw_line" >&2
-      echo "     → 怎么办：一行一条： <相对项目根的路径>  # 为什么（理由不许省）。" >&2
-      exit 2
-    fi
-    if [[ ! -d "$kb_path" ]]; then
-      echo "  ✗ .claude/kb-directories:$kb_line_number 登记的目录不存在：$kb_path" >&2
-      echo "     → 怎么办：改对路径（相对项目根），或删掉这一行。" >&2
-      exit 2
-    fi
-    KB_DIRECTORIES+=("${kb_path%/}")
-  done < .claude/kb-directories
-fi
-if ((${#KB_DIRECTORIES[@]})); then KB_SCAN_DIRECTORIES=("${KB_DIRECTORIES[@]}"); else KB_SCAN_DIRECTORIES=(.claude/kb); fi
-kb_any_exists=0
-for kb_scan_directory in "${KB_SCAN_DIRECTORIES[@]}"; do [[ -d "$kb_scan_directory" ]] && kb_any_exists=1; done
-((kb_any_exists)) || exit 77
-export NUMBER_NAME_KB_DIRS="${KB_SCAN_DIRECTORIES[*]}"
 export NUMBER_NAME_DIRS="$*"
 
 python3 - <<'PY'
@@ -71,7 +40,17 @@ from preflight import load_package_module
 PACKAGE_FAMILY = load_package_module('package_family', 'package-family.py')
 EVIDENCE_EXCLUDE = load_package_module('evidence_exclude', 'evidence-exclude.py')
 
-KB_SCAN_DIRECTORIES = [directory for directory in os.environ.get('NUMBER_NAME_KB_DIRS', '.claude/kb').split() if directory]
+REGISTRY_TABLE = load_package_module('registry_table', 'registry-table.py')
+
+# kb 目录登记（rules/kb-discipline.md）：.claude/kb-directories 登记的目录，没登记就是默认的 .claude/kb；判法在 registry-table.py
+try:
+    KB_SCAN_DIRECTORIES = REGISTRY_TABLE.kb_directory_paths('.') or ['.claude/kb']
+except REGISTRY_TABLE.RegistryProblem as problem:
+    print(f'  ✗ {problem.message}', file=sys.stderr)
+    print(f'     → 怎么办：{problem.next_step}', file=sys.stderr)
+    sys.exit(2)
+if not any(os.path.isdir(directory) for directory in KB_SCAN_DIRECTORIES):
+    sys.exit(77)
 
 # 比对前与 doc-lint.sh 判「名字不符」同一个规整法：去掉强调标记 * 与 `，连续空白压成一个，去掉两端空白
 def normalized_short_name(text):

@@ -163,13 +163,8 @@ def unanswered_messages(transcript_path: str, last_message: str) -> list:
 def already_shown(hook_input: dict, unanswered: list) -> bool:
     """同一份没回的清单拦过一次：放行。其余情形记下指纹、照拦。"""
     state_directory = os.environ.get("UNANSWERED_MESSAGE_STATE_DIRECTORY") or os.path.join(os.environ.get("TMPDIR") or "/tmp", "unanswered-message-check")
-    state_file = SESSION_TRANSCRIPT.shown_state_file(state_directory, hook_input, (("session_id", "no-session"),))
-    fingerprint = SESSION_TRANSCRIPT.fingerprint_of(
-        [(arrival["name"], arrival["address"], arrival["body"][:DEDUPLICATION_PREFIX_LENGTH]) for arrival in unanswered])
-    if SESSION_TRANSCRIPT.stored_fingerprint(state_file) == fingerprint:
-        return True
-    SESSION_TRANSCRIPT.store_fingerprint(state_file, fingerprint)
-    return False
+    listed = [(arrival["name"], arrival["address"], arrival["body"][:DEDUPLICATION_PREFIX_LENGTH]) for arrival in unanswered]
+    return SESSION_TRANSCRIPT.already_shown(state_directory, hook_input, (("session_id", "no-session"),), listed, only_in_continuation=False)
 
 
 def judge_hook(hook_text: str) -> int:
@@ -181,6 +176,9 @@ def judge_hook(hook_text: str) -> int:
     if not isinstance(transcript_path, str) or not os.path.isfile(transcript_path):
         print("unanswered-message：输入里没有 transcript_path，或它指的会话记录不在，这一次收工没判", file=sys.stderr)
         return EXIT_NOT_JUDGED
+    # 终止了的会话（skills/halt/SKILL.md）不判：终止前没回的不再回，终止后收到的由它回固定的那句话
+    if SESSION_TRANSCRIPT.halted(transcript_path):
+        return EXIT_PASS
     last_message = hook_input.get("last_assistant_message")
     unanswered = unanswered_messages(transcript_path, last_message if isinstance(last_message, str) else "")
     if not unanswered or already_shown(hook_input, unanswered):
@@ -273,7 +271,7 @@ def run_selftest_cases() -> list:
     return misjudged_cases
 
 
-HOOK_PATH_COUNT = 7
+HOOK_PATH_COUNT = 9
 
 
 def run_hook_cases() -> list:
@@ -304,6 +302,18 @@ def run_hook_cases() -> list:
             handle.write(json.dumps(sent_message("north"), ensure_ascii=False) + "\n" + json.dumps(sent_message("south"), ensure_ascii=False) + "\n")
         expect("都回过了放行", {"session_id": "w", "transcript_path": unanswered_path, "last_assistant_message": "已回。"}, EXIT_PASS)
         expect("没有会话记录判不了", {"session_id": "u"}, EXIT_NOT_JUDGED, "没判")
+        # 终止（skills/halt/SKILL.md）的会话不判；用户直接输入醒来之后照判
+        halt_call = {"type": "assistant", "timestamp": "2026-01-01T00:00:06Z", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "h", "name": "Skill", "input": {"skill": "halt"}}]}}
+        user_prompt = {"type": "user", "timestamp": "2026-01-01T00:00:07Z", "message": {"role": "user", "content": "接着做"}}
+        halted_directory = os.path.join(scratch_directory, "halted")
+        woken_directory = os.path.join(scratch_directory, "woken")
+        os.makedirs(halted_directory)
+        os.makedirs(woken_directory)
+        halted_path = write_transcript(halted_directory, [queued_message("north", QUESTION), peer_turn("north", QUESTION), halt_call])
+        woken_path = write_transcript(woken_directory, [queued_message("north", QUESTION), peer_turn("north", QUESTION), halt_call, user_prompt])
+        expect("终止了的会话不判", {"session_id": "h", "transcript_path": halted_path, "last_assistant_message": ""}, EXIT_PASS)
+        expect("用户直接输入醒来之后照判", {"session_id": "k", "transcript_path": woken_path, "last_assistant_message": "接着做了。"}, EXIT_BLOCKED, "north")
         not_json_run = run_hook("[1, 2]")
         if not_json_run.returncode != EXIT_NOT_JUDGED or "没判" not in not_json_run.stderr:
             misjudged_cases.append(("输入不是 JSON 对象判不了", EXIT_NOT_JUDGED, not_json_run.returncode))

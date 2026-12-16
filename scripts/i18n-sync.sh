@@ -109,10 +109,10 @@ SHARED=(install.sh scripts GLOSSARY.md .gitignore .claude/abbreviations .claude/
       "到参照仓（zh）里跑： bash scripts/i18n-sync.sh --update 或 --stamp <语言> <篇>…"
   fi
   warn "未声明语言族（没有 I18N），本阶段无对象可判（这不是通过）"; exit 77; }
-FAMILY="$(sed -n 's/^family=//p' "$I18N_FILE")"
-THIS_LANGUAGE="$(sed -n 's/^this=//p' "$I18N_FILE")"
-REFERENCE_LANGUAGE="$(sed -n 's/^reference=//p' "$I18N_FILE")"
-LANGUAGES="$(sed -n 's/^languages=//p' "$I18N_FILE")"
+FAMILY="$(package_i18n_value family)"
+THIS_LANGUAGE="$(package_i18n_value this)"
+REFERENCE_LANGUAGE="$(package_i18n_value reference)"
+LANGUAGES="$(package_i18n_value languages)"
 [[ -n "$FAMILY" && -n "$THIS_LANGUAGE" && -n "$REFERENCE_LANGUAGE" && -n "$LANGUAGES" ]] || {
   bad "I18N 配置不完整"
   howto "五行都要有：family=<族名>  this=<本仓语言>  reference=<参照仓语言>" \
@@ -250,18 +250,19 @@ for language in $LANGUAGES; do
     ok "$language  共享部分已同步（${#SHARED[@]} 项 + I18N）"
   fi
 
+  # python 的字节码缓存被 .gitignore 挡着、不进提交：--staged 的快照里没有它，工作区里有，比进去就成了假红
   differing_shared_items=""
   for shared_item in "${SHARED[@]}"; do
     if [[ ! -e "$PACKAGE_ROOT/$shared_item" && ! -e "$translation_repository/$shared_item" ]]; then
       continue
     fi
-    diff -rq "$PACKAGE_ROOT/$shared_item" "$translation_repository/$shared_item" >/dev/null 2>&1 || differing_shared_items+="$shared_item "
+    diff -rq -x __pycache__ "$PACKAGE_ROOT/$shared_item" "$translation_repository/$shared_item" >/dev/null 2>&1 || differing_shared_items+="$shared_item "
   done
   if [[ -n "$differing_shared_items" ]]; then
     bad "$language  共享部分与本仓不一致：$differing_shared_items"
     for shared_item in $differing_shared_items; do
       # || true 不能省：diff 非零 + pipefail 会把脚本带走，howto 全丢
-      diff -rq "$PACKAGE_ROOT/$shared_item" "$translation_repository/$shared_item" 2>&1 | sed 's/^/        /' | head -4 || true
+      diff -rq -x __pycache__ "$PACKAGE_ROOT/$shared_item" "$translation_repository/$shared_item" 2>&1 | sed 's/^/        /' | head -4 || true
     done
     howto "共享部分是原样复制过去的，不翻译。一条命令同步全部语言：" \
           "bash scripts/i18n-sync.sh --update" \

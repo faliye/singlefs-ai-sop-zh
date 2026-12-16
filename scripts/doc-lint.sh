@@ -54,6 +54,8 @@ fi
 PROJECT_ROOT="${1:-$(project_root)}"
 [[ -d "$PROJECT_ROOT" ]] || die "找不到项目根：$PROJECT_ROOT" \
   "把项目根作为第一个参数传进来： bash scripts/doc-lint.sh <项目根>"
+# 换成绝对路径：kb 目录登记拼出的是绝对路径，项目根是相对路径时 kb 文件一份都认不出，kb 专属的几条静默不判。
+PROJECT_ROOT="$(cd "$PROJECT_ROOT" && pwd)"
 # 削掉末尾斜杠：带 `/` 时 EXCLUDED_PATH_ARGUMENTS 里的 `$PROJECT_ROOT//<目录>/*` 一个都匹配不上，排除静默失效，输出看不出区别。
 if [[ "$PROJECT_ROOT" != "/" ]]; then PROJECT_ROOT="${PROJECT_ROOT%/}"; fi
 
@@ -69,7 +71,7 @@ DATE_TODAY_CACHED="$(latest_today)"; DATE_LOWER_BOUND_CACHED="$(date_lower_bound
 # 两条都写成相对本次项目根的路径：写成 */…/* 的话 selftest 拿样本目录当项目根跑时样本全被跳过，自证成了摆设，
 # 扫描范围也会随包所在的路径变。
 EXCLUDED_PATH_ARGUMENTS=(-not -path "$PROJECT_ROOT/scripts/fixtures/*")
-PACKAGE_FAMILY_NAME="$(sed -n 's/^family=//p' "$(dirname "${BASH_SOURCE[0]}")/../I18N" 2>/dev/null || true)"
+PACKAGE_FAMILY_NAME="$(package_i18n_value family)"
 EXCLUDED_PATH_ARGUMENTS+=(-not -path "$PROJECT_ROOT/.claude/${PACKAGE_FAMILY_NAME:-singlefs-ai-sop}/*")
 
 # ── kb 目录登记（rules/kb-discipline.md）────────────────
@@ -118,7 +120,7 @@ kb_markdown_files() { # kb 范围内全部 .md 的绝对路径，排除表与 fi
 # DOC_LINT_LANG 只给 scripts/selftest.sh 用：样本是中文写的、逐字节复制进每个语言仓，样本的语言是样本的属性，不是仓的属性。
 # 拿它跑真实项目等于换判据，所以设了就打印出来。
 # `|| true`：I18N 不在时 sed 退 2，set -e 会当场把脚本带走、一个字都不打。
-PACKAGE_LANGUAGE="$(sed -n 's/^this=//p' "$(dirname "${BASH_SOURCE[0]}")/../I18N" 2>/dev/null | head -1 || true)"
+PACKAGE_LANGUAGE="$(package_i18n_value this)"
 LANGUAGE_FORCED=0
 DOCUMENT_LANGUAGE="$PACKAGE_LANGUAGE"
 if [[ -n "${DOC_LINT_LANG:-}" ]]; then DOCUMENT_LANGUAGE="$DOC_LINT_LANG"; LANGUAGE_FORCED=1; fi
@@ -255,6 +257,8 @@ if [[ -f "$EXCLUDE_FILE" ]]; then
     excluded_path="${excluded_path#"${excluded_path%%[![:space:]]*}"}"; excluded_path="${excluded_path%"${excluded_path##*[![:space:]]}"}"
     excluded_reason="${excluded_reason#"${excluded_reason%%[![:space:]]*}"}";   excluded_reason="${excluded_reason%"${excluded_reason##*[![:space:]]}"}"
     excluded_path="${excluded_path%/}"
+    # 「./evidence/」与「evidence/」是同一个目录：find 打出的路径不带 ./，不去掉就一个都排不掉（evidence-exclude.py 同样去掉）
+    while [[ "$excluded_path" == ./* ]]; do excluded_path="${excluded_path#./}"; done
     if [[ -z "$excluded_reason" ]]; then
       bad ".claude/doc-lint-exclude:$exclude_line_number  # 后面是空的，等于没写理由"
       howto "在 # 后面写清为什么这批文件不许事后改，例：原样发给模型的提示，改了产物就对不上输入。"
@@ -416,7 +420,7 @@ analyze_document_file() {
     BEGIN { history_pattern = "^" history_heading "[ \t]*$" }
     {
       line = $0
-      if (line ~ /^[ \\t]*```/) fence_count++
+      if (line ~ /^[ \t]*```/) fence_count++
       is_fence = (line ~ /^[ \t]*```/)
       if (is_fence) fence_a = !fence_a
       else if (!fence_a) {
@@ -955,7 +959,9 @@ check_numbering_of_language() { # check_numbering_of_language：判 numbering_kb
   cut -d$'\037' -f1 "$definitions_file" | sort -u > "$exempt_numbers_file"
   declared_terms_file="$temporary_directory/declared-$numbering_language.txt"
   # 读豁免声明也要认围栏：不认的话，在 ```markdown 块里「举例」写一行声明就把豁免真的打开了。
-  awk '/^[ \t]*```/ { fence = !fence; next } fence { next }
+  # 一次读多份文件，围栏状态每份从头算：前一份没闭合的围栏不许漏到后一份。
+  awk 'FNR == 1 { fence = 0 }
+       /^[ \t]*```/ { fence = !fence; next } fence { next }
        /<!-- *doc-lint:not-numbers/ { print }' "${kb_file_array[@]}" 2>/dev/null \
     | grep -oE '<!-- *doc-lint:not-numbers[^>]*-->' \
     | sed -E 's/<!-- *doc-lint:not-numbers//; s/-->//' | tr -s ' \t' '\n' \
@@ -982,6 +988,7 @@ check_numbering_of_language() { # check_numbering_of_language：判 numbering_kb
       BEGIN { NUMBER_PATTERN = "[A-Z]+-?[0-9]+([.][0-9]+)*"
               while ((getline exempt_line < exempt_file) > 0) exempt[exempt_line] = 1
               close(exempt_file) }
+      FNR == 1 { fence = 0 }
       /^[ \t]*```/ { fence = !fence; next }
       fence  { next }
       {
@@ -1017,10 +1024,12 @@ check_numbering_of_language() { # check_numbering_of_language：判 numbering_kb
         }
         return 0 }
       # 简称里带别的编号时，引用处可以给里面的编号也套上简称：比对前把简称里「编号（…）」的内层括注去掉，两边按同一个形态比。
-      function without_inner_names(text,   head, tail, rest, closing_position) {
+      # 内层括注认紧跟（`D13（名字）`）与隔着空格（`D13 (Name)`，英文写法）两种，与外层引用同口径；去掉括注时连那段空格一起去掉
+      function without_inner_names(text,   head, tail, rest, closing_position, number_segment) {
         head = ""; tail = text
-        while (match(tail, NUMBER_PATTERN "[（(]")) {
-          head = head substr(tail, 1, RSTART + RLENGTH - 2)
+        while (match(tail, NUMBER_PATTERN " *[（(]")) {
+          number_segment = substr(tail, RSTART, RLENGTH); sub(/ *[（(]$/, "", number_segment)
+          head = head substr(tail, 1, RSTART - 1) number_segment
           rest = substr(tail, RSTART + RLENGTH - 1)
           closing_position = closing_parenthesis_position(rest)
           if (closing_position == 0) { return head rest }
@@ -1148,14 +1157,16 @@ done < "$temporary_directory/scan.counts-all"
 # E. 引用了不存在的不变量编号（rules/kb-discipline.md 第 3 条「显式记录「不知道」」）：检索只端出那条引用，模型照单全收。
 undefined_reference_count=0
 if [[ -n "$kb_files" ]]; then
-  # 定义 = 表格行首的编号，别处都是引用。围栏与「历史版本」节里的不算：历史节的表是删除记录，不能给引用背书。
+  # 定义 = 表格行首的编号，别处都是引用。围栏与历史节里的不算：历史节的表是删除记录，不能给引用背书；
+  # 历史节里记的是删掉了哪些，提到已删的编号也不算引用。
   # 两遍 awk 一把过：第一遍收定义，第二遍逐行查引用；逐行起 grep 的写法在大 kb 上占掉整趟的八成时间。
   defined_invariants_file="$temporary_directory/defined-invariants.txt"
   mapfile -t kb_file_list <<< "$kb_files"
-  awk '
+  awk -v history_heading="$HISTORY_HEADING_PATTERN" '
+    BEGIN { history_pattern = "^" history_heading "[ \t]*$" }
     FNR == 1 { in_fence = 0; in_history = 0 }
     in_history { next }
-    /^## 历史版本[[:space:]]*$/ { in_history = 1; next }
+    $0 ~ history_pattern { in_history = 1; next }
     /^[ \t]*```/ { in_fence = !in_fence; next }
     in_fence { next }
     match($0, /^\| *I-[0-9]+(\.[0-9]+)+ *\|/) { id = substr($0, RSTART, RLENGTH); match(id, /I-[0-9]+(\.[0-9]+)+/); print substr(id, RSTART, RLENGTH) }
@@ -1169,13 +1180,15 @@ if [[ -n "$kb_files" ]]; then
           "要么删掉这处引用。引用一个不存在的编号，检索出来看不出它不存在——" \
           "而模型不会说找不到，它会补一个（rules/kb-discipline.md 第 3 条）。"
     undefined_reference_count=$((undefined_reference_count+1))
-  done < <(awk -v defined_path="$defined_invariants_file" '
+  done < <(awk -v defined_path="$defined_invariants_file" -v history_heading="$HISTORY_HEADING_PATTERN" '
     BEGIN { while ((getline defined_line < defined_path) > 0) defined[defined_line] = 1; close(defined_path)
-            PROCINFO["sorted_in"] = "@ind_str_asc" }
-    FNR == 1 { in_fence = 0 }
+            PROCINFO["sorted_in"] = "@ind_str_asc"; history_pattern = "^" history_heading "[ \t]*$" }
+    FNR == 1 { in_fence = 0; in_history = 0 }
+    in_history { next }
     /^[ \t]*```/ { in_fence = !in_fence; next }
     in_fence { next }
-    /t\| *I-[0-9]+(\.[0-9]+)+ *\|/ { next }
+    $0 ~ history_pattern { in_history = 1; next }
+    /^\| *I-[0-9]+(\.[0-9]+)+ *\|/ { next }
     {
       line = $0; delete seen
       while (match(line, /I-[0-9]+(\.[0-9]+)+/)) { seen[substr(line, RSTART, RLENGTH)] = 1; line = substr(line, RSTART + RLENGTH) }
@@ -1205,7 +1218,7 @@ done
 # 开会话读一次登记的名字在那里有一份，也不算悬空；两处都没有的照报。@ 引用只认副本那一个前缀，不另认。
 metadata_failure_count=0
 # `|| true`：I18N 不在时 sed 退 2，pipefail 下整条管道跟着退 2，set -e 把脚本当场带走。
-RULES_PACKAGE_FAMILY="$(sed -n 's/^family=//p' "$(dirname "${BASH_SOURCE[0]}")/../I18N" 2>/dev/null | head -1 || true)"
+RULES_PACKAGE_FAMILY="$(package_i18n_value family)"
 [[ -n "$RULES_PACKAGE_FAMILY" ]] || RULES_PACKAGE_FAMILY=singlefs-ai-sop
 check_rule_references() { # check_rule_references <被查的 .md 文件，相对项目根> <@ 之后的前缀> <rules 目录> <sop|template|project>
   local markdown_relative_path="$1" prefix="$2" rules_directory="$3" reference_kind="$4" rule_files_on_disk referenced unreferenced_rules dangling_references

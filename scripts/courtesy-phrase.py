@@ -325,26 +325,30 @@ def interim_texts_of(hook_input: dict, reply: str) -> list:
 
 
 def last_reply(hook_input: dict):
+    """这一轮的最后一条回复。输入里没带时从会话记录里取，只取最近一条用户提示之后的；这一轮一个字都没写是空串，不回头取上一轮的。"""
     message = hook_input.get("last_assistant_message")
     if isinstance(message, str) and message.strip():
         return message
     for key in ("agent_transcript_path", "transcript_path"):
         transcript_path = hook_input.get(key)
         if isinstance(transcript_path, str) and os.path.isfile(transcript_path):
-            texts = SESSION_TRANSCRIPT.assistant_texts(transcript_path)
-            return texts[-1][1] if texts else None
+            texts = SESSION_TRANSCRIPT.current_turn_assistant_texts(transcript_path)
+            return texts[-1] if texts else ""
     return None
+
+
+def halted_session(hook_input: dict) -> bool:
+    """终止了的会话（skills/halt/SKILL.md）以空回复收尾、只回固定的话，收工时不判。"""
+    transcript_path = hook_input.get("transcript_path")
+    return (not hook_input.get("agent_id") and isinstance(transcript_path, str) and os.path.isfile(transcript_path)
+            and SESSION_TRANSCRIPT.halted(transcript_path))
 
 
 def already_shown(hook_input: dict, hits: list) -> bool:
     """被拦回来的续跑里命中的说法与上一次一字不差：放行。其余情形记下指纹、照拦。"""
     state_directory = os.environ.get("COURTESY_PHRASE_STATE_DIRECTORY") or os.path.join(os.environ.get("TMPDIR") or "/tmp", "courtesy-phrase-check")
-    state_file = SESSION_TRANSCRIPT.shown_state_file(state_directory, hook_input, (("session_id", "no-session"), ("agent_id", "main")))
-    fingerprint = SESSION_TRANSCRIPT.fingerprint_of(hits)
-    if hook_input.get("stop_hook_active") is True and SESSION_TRANSCRIPT.stored_fingerprint(state_file) == fingerprint:
-        return True
-    SESSION_TRANSCRIPT.store_fingerprint(state_file, fingerprint)
-    return False
+    return SESSION_TRANSCRIPT.already_shown(state_directory, hook_input, (("session_id", "no-session"), ("agent_id", "main")), hits,
+                                            only_in_continuation=True)
 
 
 def judge_hook(hook_text: str) -> int:
@@ -354,6 +358,8 @@ def judge_hook(hook_text: str) -> int:
         return EXIT_NOT_JUDGED
     if hook_input.get("hook_event_name") == "PreToolUse":
         return judge_pretool(hook_input)
+    if halted_session(hook_input):
+        return EXIT_PASS
     reply = last_reply(hook_input)
     if reply is None:
         print("courtesy-phrase：输入里没有 last_assistant_message，会话记录里也取不到回复，这一次收工没判", file=sys.stderr)
@@ -508,6 +514,21 @@ def run_hook_cases() -> list:
                           {"type": "user", "message": {"role": "user", "content": "开工"}},
                           {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "三仓已推。"}]}}):
                 handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        # 终止（skills/halt/SKILL.md）：上一轮的客套话、终止那一轮、终止之后收到通知的那一轮，与用户直接输入醒来之后
+        def transcript_of(name: str, entries: list) -> str:
+            path = os.path.join(scratch_directory, name)
+            with open(path, "w", encoding="utf-8") as handle:
+                for entry in entries:
+                    handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            return path
+        user_prompt = lambda text: {"type": "user", "message": {"role": "user", "content": text}}
+        halt_call = {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "h", "name": "Skill", "input": {"skill": "halt"}}]}}
+        polite_text = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "好的，改完了。"}]}}
+        earlier_reply_path = transcript_of("earlier-reply.jsonl", [polite_text, user_prompt("/halt")])
+        halted_path = transcript_of("halted.jsonl", [user_prompt("开工"), halt_call])
+        notified_path = transcript_of("notified.jsonl", [user_prompt("开工"), halt_call, user_prompt("<task-notification>\n<status>completed</status>\n</task-notification>")])
+        woken_path = transcript_of("woken.jsonl", [user_prompt("开工"), halt_call, user_prompt("接着做")])
         environment = dict(os.environ, COURTESY_PHRASE_STATE_DIRECTORY=os.path.join(scratch_directory, "state"))
         # 要放行的回复写得短：英文的包里 10 个以上汉字的行算外文
         hook_cases = (
@@ -519,6 +540,10 @@ def run_hook_cases() -> list:
             ("推测写明未验证放行", {"session_id": "v", "last_assistant_message": "缓存大概没清，未验证：host b is off now。"}, EXIT_PASS),
             ("没有 last_assistant_message 时读会话记录", {"session_id": "t", "transcript_path": transcript_path}, EXIT_BLOCKED),
             ("取不到回复判不了", {"session_id": "u"}, EXIT_NOT_JUDGED),
+            ("这一轮没写字不回头判上一轮的回复", {"session_id": "h1", "transcript_path": earlier_reply_path}, EXIT_PASS),
+            ("终止的那一轮不判", {"session_id": "h2", "transcript_path": halted_path, "last_assistant_message": "好的，改完了。"}, EXIT_PASS),
+            ("终止之后收到通知的那一轮不判", {"session_id": "h3", "transcript_path": notified_path, "last_assistant_message": "好的，改完了。"}, EXIT_PASS),
+            ("用户直接输入醒来之后照判", {"session_id": "h4", "transcript_path": woken_path, "last_assistant_message": "好的，改完了。"}, EXIT_BLOCKED),
             ("这一轮的插话用了别的语言就拦", {"session_id": "w", "last_assistant_message": "三仓已推。", "transcript_path": interim_transcript_path}, EXIT_BLOCKED),
             ("上一轮的外文插话不算这一轮的", {"session_id": "x", "last_assistant_message": "三仓已推。",
                                               "transcript_path": earlier_turn_transcript_path}, EXIT_PASS),

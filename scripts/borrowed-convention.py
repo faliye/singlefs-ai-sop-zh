@@ -15,10 +15,10 @@
     borrowed-convention.py --hook       # 从标准输入读 Claude Code PreToolUse 钩子的 JSON（Agent / Task 的 prompt、SendMessage 的 message）
     borrowed-convention.py --selftest   # 自证：内嵌红绿样本逐个判；再逐个打开弄坏开关另起子进程跑自证，每一个都必须红在开关表点名的样本上
 
-判据：按「。」「；」「！」「？」与换行切成句子；一句里有借用说法（BORROW_PHRASES），而同一句里既没有 `路径:行号`
+判据：按「。」「；」「！」「？」与换行切成句子（「」『』“” 与反引号里的标点不切，换行照切）；一句里有借用说法（BORROW_PHRASES），而同一句里既没有 `路径:行号`
   （或路径、「同文件」加「第 N 行」）、
   也没有原文引用（「」或 "" 里至少 MINIMUM_QUOTE_CHARACTERS 个字，或以 `>` 起头的引用行），也没有「路径 + 反引号里的函数名或标题」⇒ 拒绝。
-  围栏（```）里的不判。
+  围栏（```）里的不判；「」『』“” 与反引号里举的说法不判（「同 `X`」里的反引号照认）。
   转述：一句里有转述说法（RELAY_PHRASES：「它说」「子 agent 查出」「(xx) 说」这类），同一句里没有上面三样出处、也没有一条路径（报告文件）⇒ 拒绝；
     转述的是用户的话（「用户说」「用户要」），同一句里要有「」或引号里至少 MINIMUM_QUOTE_CHARACTERS 个字的原话，或以 `>` 起头的引用行 ⇒ 不然拒绝。
   语言：整份文字用 package-family.py 的 other_language_lines 逐行判，有不是本包的语言写的行 ⇒ 拒绝（rules/communication-discipline.md「回复与消息用本包的语言」）。
@@ -60,6 +60,8 @@ BREAK_SWITCHES = {
     "relay-ignored": "转述别人的结论没带出处",
     "user-quote-ignored": "转述用户的话带原话放行",
     "language-ignored": "派发提示用了别的语言",
+    "split-inside-quotes": "引文里的句号不切句",
+    "quoted-examples-read": "「」与反引号里举的说法不判",
 }
 
 BORROW_PHRASES = re.compile(
@@ -82,6 +84,8 @@ SAME_FILE = re.compile(r"同(?:一个?)?文件")
 FILE_PATH = re.compile(r"[\w.@-]*/[\w.@/-]+\.[A-Za-z0-9]+|[\w.@-]+\.(?:py|sh|rs|md|toml|json|yaml|yml|tsv)\b")
 BACKTICK_ANCHOR = re.compile(r"`[A-Za-z_][\w.:]*(?:\(\))?`|「[^」]{2,}」")
 SENTENCE_SPLIT = re.compile(r"(?<=[。；！？\n])")
+SENTENCE_ENDINGS = "。；！？"
+OPENING_QUOTES = {"「": "」", "『": "』", "“": "”"}
 FENCE_LINE = re.compile(r"^\s*(```|~~~)")
 
 LISTED_LANGUAGE_LINES = 8
@@ -102,6 +106,62 @@ def break_switch() -> str:
     return os.environ.get(BREAK_ENVIRONMENT_VARIABLE, "")
 
 
+def split_sentences(text: str) -> list:
+    """按 SENTENCE_ENDINGS 与换行切句；「」『』“” 与反引号里的句末标点不切，换行照切、并把没闭合的引号清掉。"""
+    if break_switch() == "split-inside-quotes":
+        return SENTENCE_SPLIT.split(text)
+    sentences = []
+    current_characters = []
+    closing_quotes = []
+    inside_backtick = False
+    for character in text:
+        current_characters.append(character)
+        if character == "\n":
+            sentences.append("".join(current_characters))
+            current_characters, closing_quotes, inside_backtick = [], [], False
+        elif inside_backtick:
+            inside_backtick = character != "`"
+        elif character == "`":
+            inside_backtick = True
+        elif character in OPENING_QUOTES:
+            closing_quotes.append(OPENING_QUOTES[character])
+        elif closing_quotes and character == closing_quotes[-1]:
+            closing_quotes.pop()
+        elif not closing_quotes and character in SENTENCE_ENDINGS:
+            sentences.append("".join(current_characters))
+            current_characters = []
+    sentences.append("".join(current_characters))
+    return sentences
+
+
+def phrase_text(sentence: str) -> str:
+    """判借用说法与转述说法用的文字：「」『』“” 与反引号里的字换成占位，引号与反引号本身留着。
+    「同一口径」这类说法写在引号里是在举例；「同 `X`」里的反引号还在，照判。"""
+    if break_switch() == "quoted-examples-read":
+        return sentence
+    kept_characters = []
+    closing_quotes = []
+    inside_backtick = False
+    for character in sentence:
+        if inside_backtick:
+            inside_backtick = character != "`"
+            kept_characters.append(character if not inside_backtick else "x")
+        elif closing_quotes:
+            if character == closing_quotes[-1]:
+                closing_quotes.pop()
+            elif character in OPENING_QUOTES:
+                closing_quotes.append(OPENING_QUOTES[character])
+            kept_characters.append(character if not closing_quotes else "…")
+        elif character == "`":
+            inside_backtick = True
+            kept_characters.append(character)
+        else:
+            if character in OPENING_QUOTES:
+                closing_quotes.append(OPENING_QUOTES[character])
+            kept_characters.append(character)
+    return "".join(kept_characters)
+
+
 def has_evidence(sentence: str, whole_text: str) -> bool:
     judged_text = whole_text if break_switch() == "whole-text-evidence" else sentence
     if break_switch() != "line-reference-ignored" and LINE_REFERENCE.search(judged_text):
@@ -119,17 +179,18 @@ def unsupported_relay_sentences(text: str) -> list:
     if break_switch() == "relay-ignored":
         return []
     judged_text = unfenced_text(text)
-    sentences = SENTENCE_SPLIT.split(judged_text)
+    sentences = split_sentences(judged_text)
     unsupported = []
     for sentence_index, sentence in enumerate(sentences):
         following_sentence = sentences[sentence_index + 1] if sentence_index + 1 < len(sentences) else ""
+        phrase_sentence = phrase_text(sentence)
         quoted_next = sentence.rstrip().endswith(("：", ":")) and BLOCK_QUOTE_LINE.match(following_sentence)
         has_quote = bool(QUOTED_ORIGINAL.search(sentence) or BLOCK_QUOTE_LINE.search(sentence) or quoted_next)
-        if USER_RELAY_PHRASES.search(sentence):
+        if USER_RELAY_PHRASES.search(phrase_sentence):
             if not (has_quote and break_switch() != "user-quote-ignored"):
                 unsupported.append(sentence.strip())
             continue
-        if RELAY_PHRASES.search(sentence) and not (has_quote or has_evidence(sentence, judged_text) or FILE_PATH.search(sentence)):
+        if RELAY_PHRASES.search(phrase_sentence) and not (has_quote or has_evidence(sentence, judged_text) or FILE_PATH.search(sentence)):
             unsupported.append(sentence.strip())
     return unsupported
 
@@ -156,10 +217,10 @@ def unfenced_text(text: str) -> str:
 
 def unsupported_borrow_sentences(text: str) -> list:
     judged_text = unfenced_text(text)
-    sentences = SENTENCE_SPLIT.split(judged_text)
+    sentences = split_sentences(judged_text)
     unsupported = []
     for sentence_index, sentence in enumerate(sentences):
-        if not BORROW_PHRASES.search(sentence) or has_evidence(sentence, judged_text):
+        if not BORROW_PHRASES.search(phrase_text(sentence)) or has_evidence(sentence, judged_text):
             continue
         # 以冒号收尾、下一行是 `>` 引用行的，原文就在紧跟着的那一行
         following_sentence = sentences[sentence_index + 1] if sentence_index + 1 < len(sentences) else ""
@@ -228,6 +289,9 @@ SELFTEST_CASES = (
     ("照对方自己的写法不算借用", "交回记进调度记录（照你现在的写法）。", 0),
     ("说了内容也要带出处", "长度 0 的 discard 与后端同一口径——长度 0 不记一步。", 1),
     ("两句各算各的", "取名照门禁库那一份。超时同一口径。", 2),
+    ("引文里的句号不切句", "照门禁库那一份办：「限定名取到 crate 为止。不带模块路径」。", 0),
+    ("「」与反引号里举的说法不判", "「同一口径」与 `同一口径` 这两种说法都要带出处。", 0),
+    ("没闭合的引号到换行为止，下一行照判", "照「门禁库那一份办\n超时同一口径。", 1),
 )
 
 
@@ -240,6 +304,8 @@ SELFTEST_EXTRA_CASES = (
     ("等用户说的条件不算转述", "版本等用户说「提交」时再抬。", 0, 0),
     ("转述用户的话带原话放行", "用户说「结论一致就行了」，你照这个做。", 0, 0),
     ("派发提示用了别的语言", "Re-dispatch the writer with a sourced reference.\n读 scripts/a.py。", 0, 1),
+    ("转述用户的话、原话里带句号放行", "这次的任务，用户原话：「严格审核仓库中的技能和脚本。 找到矛盾的地方」。", 0, 0),
+    ("「」里举的转述说法不判", "「子 agent 查出」这类说法要带出处。", 0, 0),
     ("中文派发夹英文术语放行", "读 scripts/a.py，跑 cargo clippy，报 `other_language_lines` 的行数。", 0, 0),
 )
 

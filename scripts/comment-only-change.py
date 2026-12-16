@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# gate-overlap:copy-kept courtesy-phrase.py 相同的是标准库 import、不写 pyc、把 scripts/ 放进路径、从 preflight 载入共用库那几行起手式；每份 python 门禁都要自己写这几行 import，抽不成函数
+# gate-overlap:copy-kept halt-registration.py 相同的是标准库 import、不写 pyc、把 scripts/ 放进路径、从 preflight 载入共用库那几行起手式；每份 python 门禁都要自己写这几行 import，抽不成函数
+# gate-overlap:copy-kept message-target.py 相同的是标准库 import、不写 pyc、把 scripts/ 放进路径、从 preflight 载入共用库那几行起手式；每份 python 门禁都要自己写这几行 import，抽不成函数
+# gate-overlap:copy-kept unanswered-message.py 相同的是标准库 import、不写 pyc、把 scripts/ 放进路径、从 preflight 载入共用库那几行起手式；每份 python 门禁都要自己写这几行 import，抽不成函数
 # admission: always 判的是此刻工作区里的文件与这一次给的基准，上一次的结论不替这一次作保
 # run-condition: command git
 """Rust 源文件的改动是不是只动了注释：去掉注释与空白之后，代码词元与基准那一版逐个相同。
@@ -34,31 +38,43 @@ import tempfile
 # 开跑之前先判准入与运行条件（rules/preflight-discipline.md）；不写 __pycache__
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from preflight import preflight  # noqa: E402
+from preflight import load_package_module, preflight  # noqa: E402
+RUST_LEXER = load_package_module('rust_lexer', 'rust-lexer.py')
+BREAK_SWITCH_SELFTEST = load_package_module('break_switch_selftest', 'break-switch-selftest.py')
 
-ENABLED_BREAK_SWITCH = os.environ.get('COMMENT_ONLY_CHANGE_BREAK', '')
-RAW_STRING_START = re.compile(r'(?:b|c)?r(#*)"')
-IDENTIFIER_CHARACTER = re.compile(r'[0-9A-Za-z_]')
+BREAK_ENVIRONMENT_VARIABLE = 'COMMENT_ONLY_CHANGE_BREAK'
+ENABLED_BREAK_SWITCH = os.environ.get(BREAK_ENVIRONMENT_VARIABLE, '')
+# 弄坏开关 → 打开后自证必须红在哪个样本上
+BREAK_SWITCHES = {
+    'strings-as-comments': '改了字符串里的 //',
+    'doc-code-ignored': '改了文档注释里的 doctest',
+    'flat-block-comments': '嵌套块注释里改字',
+    'lint-comments-ignored': '删了 SAFETY 注释',
+}
 CODE_FENCE = re.compile(r'^\s*```')
 DOCUMENTATION_COMMENT_MARK = '\x00doc-comment'
 SAFETY_COMMENT_MARK = '\x00safety-comment'
 SAFETY_TAG = re.compile(r'^\s*SAFETY:')
 
 
-def is_identifier_character(character):
-    return bool(IDENTIFIER_CHARACTER.match(character)) or (not character.isascii() and character.isalnum())
-
-
 def rust_code_tokens_and_documentation_code(text):
-    """→ (代码词元的列表, 文档注释里代码块的行的列表)。"""
-    tokens, word, documentation_comment_lines = [], [], []
-    text_length = len(text)
-    position = 0
+    """→ (代码词元的列表, 文档注释里代码块的行的列表)。注释与字面量怎么认在 rust-lexer.py。"""
+    tokens, documentation_comment_lines = [], []
 
-    def flush_word():
+    def add_code_tokens(code_text):
+        """代码那几段切成词元：连着的标识符字符是一个词，别的非空白字符各算一个。"""
+        word = []
+        for character in code_text:
+            if RUST_LEXER.is_identifier_character(character):
+                word.append(character)
+                continue
+            if word:
+                tokens.append(''.join(word))
+                word.clear()
+            if not character.isspace():
+                tokens.append(character)
         if word:
             tokens.append(''.join(word))
-            word.clear()
 
     def mark_comment(comment_text, is_documentation_comment):
         """文档注释与 SAFETY 注释在词元流里记占位：在不在会改编译结果，只改文字不会。连着的几行文档注释只记一个。"""
@@ -69,84 +85,24 @@ def rust_code_tokens_and_documentation_code(text):
         if SAFETY_TAG.match(comment_text):
             tokens.append(SAFETY_COMMENT_MARK)
 
-    while position < text_length:
-        character = text[position]
-        if text.startswith('//', position):
-            end = text.find('\n', position)
-            end = text_length if end < 0 else end
-            line_comment = text[position:end]
-            is_documentation_comment = (line_comment.startswith('///') and not line_comment.startswith('////')) or line_comment.startswith('//!')
+    cursor = 0
+    for span_kind, start, end in RUST_LEXER.literal_and_comment_spans(text, nested_block_comments=ENABLED_BREAK_SWITCH != 'flat-block-comments'):
+        add_code_tokens(text[cursor:start])
+        segment = text[start:end]
+        if span_kind == 'line-comment':
+            is_documentation_comment = (segment.startswith('///') and not segment.startswith('////')) or segment.startswith('//!')
             if is_documentation_comment:
-                documentation_comment_lines.append(line_comment[3:])
-            flush_word()
-            mark_comment(line_comment[3:] if is_documentation_comment else line_comment[2:], is_documentation_comment)
-            position = end
-            continue
-        if text.startswith('/*', position):
-            nesting_depth, end = 1, position + 2
-            while end < text_length and nesting_depth:
-                if ENABLED_BREAK_SWITCH != 'flat-block-comments' and text.startswith('/*', end):
-                    nesting_depth, end = nesting_depth + 1, end + 2
-                elif text.startswith('*/', end):
-                    nesting_depth, end = nesting_depth - 1, end + 2
-                else:
-                    end += 1
-            block_comment = text[position:end]
-            is_documentation_comment = (block_comment.startswith('/**') and not block_comment.startswith('/***') and block_comment != '/**/') or block_comment.startswith('/*!')
+                documentation_comment_lines.append(segment[3:])
+            mark_comment(segment[3:] if is_documentation_comment else segment[2:], is_documentation_comment)
+        elif span_kind == 'block-comment':
+            is_documentation_comment = (segment.startswith('/**') and not segment.startswith('/***') and segment != '/**/') or segment.startswith('/*!')
             if is_documentation_comment:
-                documentation_comment_lines.extend(block_comment[3:-2].split('\n'))
-            flush_word()
-            mark_comment(block_comment[3:-2] if is_documentation_comment else block_comment[2:-2], is_documentation_comment)
-            position = end
-            continue
-        raw_string_start = RAW_STRING_START.match(text, position)
-        if raw_string_start and (position == 0 or not is_identifier_character(text[position - 1])):
-            raw_string_closing = '"' + raw_string_start.group(1)
-            end = text.find(raw_string_closing, raw_string_start.end())
-            end = text_length if end < 0 else end + len(raw_string_closing)
-            flush_word()
-            if ENABLED_BREAK_SWITCH != 'strings-as-comments':
-                tokens.append(text[position:end])
-            position = end
-            continue
-        if character == '"':
-            end = position + 1
-            while end < text_length and text[end] != '"':
-                end += 2 if text[end] == '\\' else 1
-            end = min(end + 1, text_length)
-            flush_word()
-            if ENABLED_BREAK_SWITCH != 'strings-as-comments':
-                tokens.append(text[position:end])
-            position = end
-            continue
-        if character == "'":
-            if position + 1 < text_length and text[position + 1] == '\\':
-                end = text.find("'", position + 3)
-                end = text_length if end < 0 else end + 1
-                flush_word()
-                tokens.append(text[position:end])
-                position = end
-                continue
-            if position + 2 < text_length and text[position + 2] == "'":
-                flush_word()
-                tokens.append(text[position:position + 3])
-                position += 3
-                continue
-            flush_word()
-            tokens.append("'")
-            position += 1
-            continue
-        if character.isspace():
-            flush_word()
-            position += 1
-            continue
-        if is_identifier_character(character):
-            word.append(character)
-        else:
-            flush_word()
-            tokens.append(character)
-        position += 1
-    flush_word()
+                documentation_comment_lines.extend(segment[3:-2].split('\n'))
+            mark_comment(segment[3:-2] if is_documentation_comment else segment[2:-2], is_documentation_comment)
+        elif span_kind == 'char' or ENABLED_BREAK_SWITCH != 'strings-as-comments':
+            tokens.append(segment)
+        cursor = end
+    add_code_tokens(text[cursor:])
     return tokens, documentation_code_lines(documentation_comment_lines)
 
 
@@ -222,10 +178,12 @@ def selftest():
          'fn a(p: *const u8) -> u8 {\n    // 调用方保证\n    unsafe { *p }\n}\n', False),
         ('删掉整段文档注释', '/// 返回 1\n/// 不会 panic\npub fn a() -> u32 { 1 }\n', '// 返回 1\npub fn a() -> u32 { 1 }\n', False),
     ]
-    failures = []
+    judged_as = {True: '只改注释', False: '改了代码'}
+    misjudged_cases = []
     for case_name, before, after, expected_only_comments in cases:
-        if only_comments_changed(before, after) != expected_only_comments:
-            failures.append(f'{case_name}：应当判{"只改注释" if expected_only_comments else "改了代码"}，实际相反')
+        actually_only_comments = only_comments_changed(before, after)
+        if actually_only_comments != expected_only_comments:
+            misjudged_cases.append((case_name, judged_as[expected_only_comments], judged_as[actually_only_comments]))
     with tempfile.TemporaryDirectory() as scratch_repository:
         def run_git_in_scratch_repository(*arguments):
             subprocess.run(['git', '-C', scratch_repository, *arguments], check=True, capture_output=True)
@@ -252,18 +210,22 @@ def selftest():
         paths_asked = ['crates/sample/src/comment.rs', 'crates/sample/src/code.rs', 'crates/sample/src/gone.rs', 'crates/sample/src/new.rs', 'README.md']
         paths_reported = comment_only_paths(scratch_repository, 'HEAD', paths_asked)
         if paths_reported != ['crates/sample/src/comment.rs']:
-            failures.append(f'git 那一格：只该报 crates/sample/src/comment.rs（新文件、删掉的、改了代码的、不是 .rs 的都不报），实际 {paths_reported}')
-    if failures:
-        for failure in failures:
-            print(f'  ✗ comment-only-change 自证：{failure}')  # gate-lint:detail
-        print(f'  ✗ comment-only-change 自证有 {len(failures)} 格判错（共 {len(cases) + 1} 格）')
-        print('    → 怎么办：看 rust_code_tokens_and_documentation_code() 与 comment_only_paths()；COMMENT_ONLY_CHANGE_BREAK 设着的话这里本来就该红')
-        return 1
-    print(f'  ✓ comment-only-change 自证通过：{len(cases) + 1} 格都对（行注释、空白、嵌套块注释、字符串与原始字符串、字符字面量、生命周期、文档文字、doctest、#[doc]、SAFETY 注释、文档注释的有无、git 取基准）')
+            # 新文件、删掉的、改了代码的、不是 .rs 的都不报
+            misjudged_cases.append(('git 取基准、只报只改注释的那一份', ['crates/sample/src/comment.rs'], paths_reported))
+    exit_code = BREAK_SWITCH_SELFTEST.finish_selftest(__file__, BREAK_ENVIRONMENT_VARIABLE, BREAK_SWITCHES, misjudged_cases,
+                                                      len(cases) + 1, 'rust_code_tokens_and_documentation_code / comment_only_paths')
+    if exit_code is not None:
+        return exit_code
+    print(f'  ✓ comment-only-change 自证通过：{len(cases) + 1} 格都对（行注释、空白、嵌套块注释、字符串与原始字符串、字符字面量、生命周期、文档文字、doctest、#[doc]、SAFETY 注释、文档注释的有无、git 取基准）；'
+          f'{len(BREAK_SWITCHES)} 个弄坏开关逐个打开，各自红在点名的样本上')
     return 0
 
 
 def main(arguments):
+    if ENABLED_BREAK_SWITCH and ENABLED_BREAK_SWITCH not in BREAK_SWITCHES:
+        print(f'  ✗ {BREAK_ENVIRONMENT_VARIABLE} 的值不认：{ENABLED_BREAK_SWITCH}', file=sys.stderr)
+        print(f'    → 怎么办：只认 {"、".join(BREAK_SWITCHES)}；不是在自证里弄坏判据的话，不要设这个变量。', file=sys.stderr)
+        return 2
     if arguments == ['--selftest']:
         return selftest()
     if len(arguments) < 2:

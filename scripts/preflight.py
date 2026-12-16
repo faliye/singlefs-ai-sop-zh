@@ -271,6 +271,19 @@ def _project_registered_directory(toplevel, registration_file, default_directory
     return registered_paths[0].rstrip('/')
 
 
+def nested_gate_stages_in(gate_directory):
+    """新形态门禁阶段：`<gate_directory>/<名>/<名>.sh`，与扁平的 `<gate_directory>/<名>.sh` 过渡期并存；按阶段名排。
+    同目录下的用例文件 `*.case.sh` 是喂给阶段的数据，不算阶段。shell 一侧的同一份找法是 lib.sh 的 local_stage_files。"""
+    if not os.path.isdir(gate_directory):
+        return []
+    nested_stage_scripts = []
+    for stage_name in sorted(os.listdir(gate_directory)):
+        candidate = os.path.join(gate_directory, stage_name, stage_name + '.sh')
+        if os.path.isfile(candidate) and not candidate.endswith('.case.sh'):
+            nested_stage_scripts.append(candidate)
+    return nested_stage_scripts
+
+
 def project_gate_directory(toplevel):
     return _project_registered_directory(toplevel, GATE_DIRECTORY_REGISTRATION_FILE, GATE_DIRECTORY_DEFAULT)
 

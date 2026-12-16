@@ -32,7 +32,7 @@ preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT
 
 PACKAGE_SCRIPTS_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PACKAGE_ROOT="$(cd "$PACKAGE_SCRIPTS_DIRECTORY/.." && pwd)"
-PACKAGE_LANGUAGE="$(sed -n 's/^this=//p' "$PACKAGE_ROOT/I18N" 2>/dev/null | head -1 || true)"
+PACKAGE_LANGUAGE="$(package_i18n_value this)"
 RULES_LANGUAGE="${PACKAGE_LANGUAGE:-zh}"
 RULES_LANGUAGE_FORCED=0
 if [[ -n "${RULES_LINT_LANG:-}" ]]; then RULES_LANGUAGE="$RULES_LINT_LANG"; RULES_LANGUAGE_FORCED=1; fi
@@ -66,7 +66,7 @@ case "$RULES_LANGUAGE" in
     exit 77 ;;
 esac
 
-RULES_LINT_PACKAGE_ROOT="$PACKAGE_ROOT" RULES_LINT_SCAN="$RULES_DIRECTORY" RULES_LINT_ROOT="$PROJECT_ROOT" RULES_LINT_FILES="${RULES_LINT_FILES:-}" \
+RULES_LINT_PACKAGE_ROOT="$PACKAGE_ROOT" RULES_LINT_PACKAGE_FAMILY="$(package_i18n_value family)" RULES_LINT_SCAN="$RULES_DIRECTORY" RULES_LINT_ROOT="$PROJECT_ROOT" RULES_LINT_FILES="${RULES_LINT_FILES:-}" \
   RULES_LINT_LANGUAGE="$RULES_LANGUAGE" python3 - <<'PY'
 import glob, os, re, sys
 
@@ -209,13 +209,8 @@ lexical_explanations, bare_links = [], []
 consumer_mentions = []
 # 使用者的东西：只在扫本包自己的规则时判（项目根就是包根），或自证用 RULES_LINT_SHARED=1 强制。
 package_root = os.path.realpath(os.environ["RULES_LINT_PACKAGE_ROOT"])
-package_family = os.path.basename(package_root)
-try:
-    for i18n_line in open(os.path.join(package_root, "I18N"), encoding="utf-8"):
-        if i18n_line.startswith("family=") and i18n_line.split("=", 1)[1].strip():
-            package_family = i18n_line.split("=", 1)[1].strip()
-except OSError:
-    pass
+# 族名由 shell 那一侧从 I18N 读出来（lib.sh 的 package_i18n_value），读不到按包目录名
+package_family = os.environ.get("RULES_LINT_PACKAGE_FAMILY") or os.path.basename(package_root)
 PACKAGE_SUFFIX = "-ai-sop"
 consumer_name = package_family[:-len(PACKAGE_SUFFIX)] if package_family.endswith(PACKAGE_SUFFIX) else ""
 JUDGE_CONSUMER = os.environ.get("RULES_LINT_SHARED") == "1" or project_root == package_root

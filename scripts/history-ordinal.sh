@@ -23,7 +23,7 @@ set -uo pipefail
 # lib.sh 要在 cd 之前按绝对路径 source：cd 之后 BASH_SOURCE 的相对路径就指不到了。
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
-HISTORY_PACKAGE_LANGUAGE="$(sed -n 's/^this=//p' "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/I18N" 2>/dev/null | head -1 || true)"
+HISTORY_PACKAGE_LANGUAGE="$(package_i18n_value this)"
 HISTORY_LANGUAGE="${HISTORY_ORDINAL_LANG:-${HISTORY_PACKAGE_LANGUAGE:-zh}}"
 [[ -z "${HISTORY_ORDINAL_LANG:-}" ]] || warn "语言由 HISTORY_ORDINAL_LANG 指定为 $HISTORY_LANGUAGE"
 if [[ "$HISTORY_LANGUAGE" != zh ]]; then

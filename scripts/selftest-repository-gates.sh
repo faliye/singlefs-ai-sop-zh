@@ -65,7 +65,7 @@ run_scripted "relay-timing-lint/自证 16 个样本判得对" 0 "自证：16 个
   python3 "$SCRIPTS/relay-timing-lint.py" --selftest
 # 不给仓库根时判当前目录所在的仓：按本文件的位置往上数两层的话，装在包里时数到的是包根的上一层，被判的仓一个文件都没扫
 relay_timing_scenario_directory="$temporary_directory/relay-timing-root"; mkdir -p "$relay_timing_scenario_directory/outer/nested/package/scripts" "$relay_timing_scenario_directory/project/research"
-cp "$SCRIPTS/relay-timing-lint.py" "$SCRIPTS/preflight.py" "$SCRIPTS/proc.py" "$SCRIPTS/evidence-exclude.py" "$SCRIPTS/source-files.py" "$relay_timing_scenario_directory/outer/nested/package/scripts/"
+cp "$SCRIPTS/relay-timing-lint.py" "$SCRIPTS/preflight.py" "$SCRIPTS/proc.py" "$SCRIPTS/evidence-exclude.py" "$SCRIPTS/registry-table.py" "$SCRIPTS/rust-lexer.py" "$SCRIPTS/source-files.py" "$relay_timing_scenario_directory/outer/nested/package/scripts/"
 git -C "$relay_timing_scenario_directory/project" init -q
 printf 'import subprocess\nimport time\n\n\ndef relay():\n    process = subprocess.Popen(["child"], stdout=subprocess.PIPE, text=True)\n    for line in process.stdout:\n        print(time.monotonic(), line)\n' \
   > "$relay_timing_scenario_directory/project/research/relay.py"
@@ -90,7 +90,7 @@ run_scripted "duplicate-definitions/一个文件都没有退 77" 77 "本轮无�
   python3 "$SCRIPTS/duplicate-definitions.py" --check "$duplicate_definitions_project/.claude"
 
 # ── 代码文件长度：一个代码文件不算注释不超过 2000 行 ──────────────
-run_scripted "code-length/自证 29 个样本判得对、7 个弄坏开关都红" 0 "29 个样本判得对" "7 个弄坏开关逐个打开" -- \
+run_scripted "code-length/自证样本都判得对、8 个弄坏开关都红" 0 "个样本判得对（数行" "8 个弄坏开关逐个打开" -- \
   python3 "$SCRIPTS/code-length.py" --selftest
 code_length_project="$temporary_directory/code-length"; mkdir -p "$code_length_project/src" "$code_length_project/evidence" "$code_length_project/.claude"
 awk 'BEGIN { for (line_index = 0; line_index < 2001; line_index++) print "let value = 1;" }' > "$code_length_project/src/long.rs"
@@ -184,7 +184,7 @@ run_scripted "hooks-registered/有钩子却没有 settings.json 判红" 1 "它�
   bash "$SCRIPTS/hooks-registered.sh" "$temporary_directory/hooks-none"
 make_hooks_package() { # make_hooks_package <目录>：只带判注册那几份脚本的最小包，claude-hooks/ 放什么由调用方定
   mkdir -p "$1/scripts"
-  cp "$SCRIPTS/lib.sh" "$SCRIPTS/preflight.py" "$SCRIPTS/preflight.sh" "$SCRIPTS/proc.py" "$SCRIPTS/hooks-registered.sh" "$SCRIPTS/hook-registrations.py" "$1/scripts/"
+  copy_with_core_scripts "$SCRIPTS/hooks-registered.sh" "$SCRIPTS/hook-registrations.py" "$1/scripts/"
 }
 hooks_scenario_directory="$temporary_directory/hooks-no-package"; make_hooks_package "$hooks_scenario_directory/package"; mkdir -p "$hooks_scenario_directory/project"
 run_scripted "hooks-registered/一个钩子都没有退 77" 77 "一个钩子都没有" -- bash "$hooks_scenario_directory/package/scripts/hooks-registered.sh" "$hooks_scenario_directory/project"
@@ -534,12 +534,17 @@ run_scripted "history-ordinal/非中文的仓报未实现退 77，不报没有�
 unset HISTORY_ORDINAL_LANG
 
 # ── 本地阶段判别力：项目在 .claude/gate.d/ 里接的阶段，自己会不会红 ──
+make_demo_flat_stage() { # make_demo_flat_stage <门禁目录>：扁平形态的样本阶段 10-demo.sh（有 bad.txt 就拒）与它的红绿两个样本
+  local gate_directory="$1"
+  mkdir -p "$gate_directory/fixtures/10-demo.sh/red" "$gate_directory/fixtures/10-demo.sh/green"
+  printf '#!/usr/bin/env bash\n[[ -f "${1:-.}/bad.txt" ]] && { echo "  拒绝：有 bad.txt"; exit 1; }\necho "  通过：没有 bad.txt"\n' > "$gate_directory/10-demo.sh"
+  printf 'exit=1\nwant=有 bad.txt\n' > "$gate_directory/fixtures/10-demo.sh/red/expect"
+  : > "$gate_directory/fixtures/10-demo.sh/red/bad.txt"
+  printf 'exit=0\n' > "$gate_directory/fixtures/10-demo.sh/green/expect"
+}
 stage_selftest_project="$temporary_directory/stage-selftest"; mkdir -p "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red" "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/green"
 # 样本阶段里不写 ✗ / ✓：gate-lint 扫的是本文件的字面，写了就成了「一处没有出路的拒绝」
-printf '#!/usr/bin/env bash\n[[ -f "${1:-.}/bad.txt" ]] && { echo "  拒绝：有 bad.txt"; exit 1; }\necho "  通过：没有 bad.txt"\n' > "$stage_selftest_project/.claude/gate.d/10-demo.sh"
-printf 'exit=1\nwant=有 bad.txt\n' > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red/expect"
-: > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red/bad.txt"
-printf 'exit=0\n' > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/green/expect"
+make_demo_flat_stage "$stage_selftest_project/.claude/gate.d"
 run_scripted "stage-selftest/样本判得对就通过" 0 "有用例的阶段判得都对" -- \
   bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d"
 # 外层 gate.sh 导出的 GATE_DIFF_BASE 是真仓的提交号，漏进样本就成了临时仓里不存在的提交：样本看得到它就判错
@@ -576,10 +581,7 @@ run_scripted "stage-selftest/新形态：--list-items 认嵌套阶段" 0 my-stag
 cp -r "$stage_selftest_project/.claude/gate.d/my-stage" "$stage_selftest_project/.claude/gate.d/my-stage-copy"
 mv "$stage_selftest_project/.claude/gate.d/my-stage-copy/my-stage.sh" "$stage_selftest_project/.claude/gate.d/my-stage-copy/my-stage-copy.sh"
 mkdir -p "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red" "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/green"
-printf '#!/usr/bin/env bash\n[[ -f "${1:-.}/bad.txt" ]] && { echo "  拒绝：有 bad.txt"; exit 1; }\necho "  通过：没有 bad.txt"\n' > "$stage_selftest_project/.claude/gate.d/10-demo.sh"
-printf 'exit=1\nwant=有 bad.txt\n' > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red/expect"
-: > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red/bad.txt"
-printf 'exit=0\n' > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/green/expect"
+make_demo_flat_stage "$stage_selftest_project/.claude/gate.d"
 run_scripted "stage-selftest/新旧两种形态过渡期并存" 0 "有用例的阶段判得都对（6 个用例）" -- \
   bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d"
 # 用例文件没写 # expect-exit: 判不了该红还是该绿，要判错
@@ -599,7 +601,7 @@ run_scripted "stage-selftest/阶段目录里没有阶段退 77 并说出来" 77 
   bash "$SCRIPTS/stage-selftest.sh" "$temporary_directory/stage-selftest-empty"
 # 写了准入与运行条件的阶段带 --force 喂样本：它的条件（这里是一条永远不满足的）不挡判别力自证（rules/preflight-discipline.md）
 stage_selftest_project="$temporary_directory/stage-selftest-conditions"; mkdir -p "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red" "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/green" "$stage_selftest_project/.claude/singlefs-ai-sop/scripts"
-cp "$SCRIPTS/lib.sh" "$SCRIPTS/preflight.py" "$SCRIPTS/preflight.sh" "$SCRIPTS/proc.py" "$stage_selftest_project/.claude/singlefs-ai-sop/scripts/"
+copy_with_core_scripts "$stage_selftest_project/.claude/singlefs-ai-sop/scripts/"
 printf '#!/usr/bin/env bash\n# admission: always 样本：每次调都有意义\n# run-condition: check false :: 样本：这条条件永远不满足\nsource "$(dirname "${BASH_SOURCE[0]}")/../singlefs-ai-sop/scripts/lib.sh"\npreflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}\n[[ -f "${1:-.}/bad.txt" ]] && { echo "  拒绝：有 bad.txt"; exit 1; }\necho "  通过：没有 bad.txt"\n' > "$stage_selftest_project/.claude/gate.d/10-demo.sh"
 printf 'exit=1\nwant=有 bad.txt\n' > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red/expect"
 : > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red/bad.txt"
@@ -608,10 +610,7 @@ run_scripted "stage-selftest/写了条件的阶段带 --force 喂样本" 0 "有�
   bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d"
 # 没配样本的阶段逐个用 report_not_run 报出来（门禁下进汇总的「本次未跑」），不只在这一段里 warn 一句
 stage_selftest_project="$temporary_directory/stage-selftest-no-case"; mkdir -p "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red" "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/green"
-printf '#!/usr/bin/env bash\n[[ -f "${1:-.}/bad.txt" ]] && { echo "  拒绝：有 bad.txt"; exit 1; }\necho "  通过：没有 bad.txt"\n' > "$stage_selftest_project/.claude/gate.d/10-demo.sh"
-printf 'exit=1\nwant=有 bad.txt\n' > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red/expect"
-: > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red/bad.txt"
-printf 'exit=0\n' > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/green/expect"
+make_demo_flat_stage "$stage_selftest_project/.claude/gate.d"
 printf '#!/usr/bin/env bash\necho "  通过：没有样本的阶段"\n' > "$stage_selftest_project/.claude/gate.d/20-nosample.sh"
 run_scripted "stage-selftest/没有样本的阶段逐个报本次未跑" 0 "本次未跑（这不是通过）：20-nosample 没有判别力用例" -- \
   bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d"
@@ -621,10 +620,7 @@ printf '#!/usr/bin/env bash\necho "  通过"\n' > "$stage_selftest_project/.clau
 run_scripted "stage-selftest/一个阶段都没配样本退 77" 77 "一个用例都没判" -- bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d"
 # --item 只喂点名那几道：另摆一道坏成恒绿的阶段，没点名它时整趟要绿（证明它没被起），点名它时要红
 stage_selftest_project="$temporary_directory/stage-selftest-item"; mkdir -p "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red" "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/green" "$stage_selftest_project/.claude/gate.d/fixtures/30-broken.sh/red"
-printf '#!/usr/bin/env bash\n[[ -f "${1:-.}/bad.txt" ]] && { echo "  拒绝：有 bad.txt"; exit 1; }\necho "  通过：没有 bad.txt"\n' > "$stage_selftest_project/.claude/gate.d/10-demo.sh"
-printf 'exit=1\nwant=有 bad.txt\n' > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red/expect"
-: > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red/bad.txt"
-printf 'exit=0\n' > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/green/expect"
+make_demo_flat_stage "$stage_selftest_project/.claude/gate.d"
 printf '#!/usr/bin/env bash\necho "  通过：恒绿"\n' > "$stage_selftest_project/.claude/gate.d/30-broken.sh"
 printf 'exit=1\nwant=有 bad.txt\n' > "$stage_selftest_project/.claude/gate.d/fixtures/30-broken.sh/red/expect"
 : > "$stage_selftest_project/.claude/gate.d/fixtures/30-broken.sh/red/bad.txt"
@@ -660,10 +656,7 @@ run_scripted "stage-selftest/STAGE_SELFTEST_BREAK=lose-one-result 必须判红" 
 # 点好样本要绿、计数只算点名的；点 wrong 要红；样本名写错退 2 并列出那一道可点的样本；新形态按用例名点
 stage_selftest_project="$temporary_directory/stage-selftest-sample"
 mkdir -p "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red" "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/green" "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/wrong" "$stage_selftest_project/.claude/gate.d/my-stage"
-printf '#!/usr/bin/env bash\n[[ -f "${1:-.}/bad.txt" ]] && { echo "  拒绝：有 bad.txt"; exit 1; }\necho "  通过：没有 bad.txt"\n' > "$stage_selftest_project/.claude/gate.d/10-demo.sh"
-printf 'exit=1\nwant=有 bad.txt\n' > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red/expect"
-: > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red/bad.txt"
-printf 'exit=0\n' > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/green/expect"
+make_demo_flat_stage "$stage_selftest_project/.claude/gate.d"
 printf 'exit=0\n' > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/wrong/expect"
 : > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/wrong/bad.txt"
 cp "$stage_selftest_project/.claude/gate.d/10-demo.sh" "$stage_selftest_project/.claude/gate.d/my-stage/my-stage.sh"
@@ -726,6 +719,16 @@ run_scripted "script-modes/模式与工作区一致时通过" 0 "暂存区里的
 git -C "$script_modes_repository" update-index --chmod=-x scripts/tool.sh
 run_scripted "script-modes/暂存区里丢了执行位判红" 1 ".sh 要可执行" -- \
   bash "$SCRIPTS/script-modes.sh" "$script_modes_repository/scripts"
+# githooks/ 下的钩子名不带后缀，丢了执行位 git 就静默不跑它；射程可以直接给文件
+hook_modes_repository="$temporary_directory/script-modes-hooks"; mkdir -p "$hook_modes_repository/scripts/githooks"
+git -C "$hook_modes_repository" init -q
+printf '#!/usr/bin/env bash\nexit 0\n' > "$hook_modes_repository/scripts/githooks/pre-push"
+printf '#!/usr/bin/env bash\necho install\n' > "$hook_modes_repository/install.sh"; chmod +x "$hook_modes_repository/install.sh"
+git -C "$hook_modes_repository" add -A; git -C "$hook_modes_repository" update-index --chmod=-x scripts/githooks/pre-push install.sh
+run_scripted "script-modes/githooks 下的钩子丢了执行位判红" 1 "githooks/ 下的钩子要可执行" -- \
+  bash "$SCRIPTS/script-modes.sh" "$hook_modes_repository/scripts"
+run_scripted "script-modes/射程直接给文件也判" 1 "install.sh 在暂存区里是 100644" -- \
+  bash "$SCRIPTS/script-modes.sh" "$hook_modes_repository/install.sh"
 # 射程写窄到一个脚本都没有时，不许报绿（rules/show-me-test.md：扫到 0 项也不是通过）
 mkdir -p "$script_modes_repository/empty"
 run_scripted "script-modes/扫到 0 个脚本判红" 1 "一个已跟踪的 .sh / .py 都没查到" -- \
@@ -748,7 +751,7 @@ script_modes_repository="$temporary_directory/script-modes"; mkdir -p "$temporar
 run_scripted "script-modes/射程里不在 git 仓的目录要报出来" 0 "脚本执行位：$temporary_directory/script-modes-outside-git（不在 git 仓里）" -- \
   bash "$SCRIPTS/script-modes.sh" "$script_modes_repository/scripts" "$temporary_directory/script-modes-outside-git"
 mkdir -p "$script_modes_repository/ignored-copy"; printf 'ignored-copy/\n' > "$script_modes_repository/.gitignore"; printf '#!/usr/bin/env bash\necho hi\n' > "$script_modes_repository/ignored-copy/tool.sh"
-run_scripted "script-modes/射程里一个已跟踪脚本都没有的目录要报出来" 0 "$script_modes_repository/ignored-copy（一个已跟踪的 .sh / .py 都没有" -- \
+run_scripted "script-modes/射程里一个已跟踪脚本都没有的目录要报出来" 0 "$script_modes_repository/ignored-copy（一个已跟踪的 .sh / .py / 钩子都没有" -- \
   bash "$SCRIPTS/script-modes.sh" "$script_modes_repository/scripts" "$script_modes_repository/ignored-copy"
 # 空目录 git 存不下：工作区里靠它过的样本，到了提交与 --staged 的临时树里就没有那个目录
 mkdir -p "$script_modes_repository/scripts/fixtures/sample/rules"
@@ -848,11 +851,11 @@ run_scripted "doc-lint/英日两种实测写法的日期也查" 1 "kb/en.md:3  �
 # 包里没有 I18N 时照常判：sed 读不到文件退 2，赋值带着这个退出码，set -e 当场把脚本带走、一个字都不打。
 # doc-lint 与 manifest 各一例；同一形态的另外六处带着 `|| true`。
 no_i18n_scenario_directory="$temporary_directory/no-i18n-doc-lint"; mkdir -p "$no_i18n_scenario_directory/package/scripts" "$no_i18n_scenario_directory/project/kb"
-cp "$SCRIPTS/lib.sh" "$SCRIPTS/preflight.py" "$SCRIPTS/preflight.sh" "$SCRIPTS/proc.py" "$SCRIPTS/doc-lint.sh" "$no_i18n_scenario_directory/package/scripts/"
+copy_with_core_scripts "$SCRIPTS/doc-lint.sh" "$no_i18n_scenario_directory/package/scripts/"
 printf '# 决策\n\n正文只写现状。\n\n## 历史版本\n' > "$no_i18n_scenario_directory/project/kb/a.md"
 run_scripted "doc-lint/包里没有 I18N 也照常判" 0 "文档铁律检查通过" -- bash "$no_i18n_scenario_directory/package/scripts/doc-lint.sh" "$no_i18n_scenario_directory/project"
 no_i18n_package="$temporary_directory/no-i18n-manifest"; mkdir -p "$no_i18n_package/scripts" "$no_i18n_package/rules"
-cp "$SCRIPTS/lib.sh" "$SCRIPTS/preflight.py" "$SCRIPTS/preflight.sh" "$SCRIPTS/proc.py" "$SCRIPTS/manifest.sh" "$no_i18n_package/scripts/"
+copy_with_core_scripts "$SCRIPTS/manifest.sh" "$no_i18n_package/scripts/"
 printf '# 规则\n\n正文。\n' > "$no_i18n_package/rules/a.md"; printf "# 包\\n" > "$no_i18n_package/CLAUDE.md"
 run_scripted "manifest/包里没有 I18N 也照常判" 0 "清单与规范文本一致" -- \
   bash -c 'bash "$1/scripts/manifest.sh" --update >/dev/null && bash "$1/scripts/manifest.sh"' manifest_without_i18n "$no_i18n_package"

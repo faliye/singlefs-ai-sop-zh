@@ -45,7 +45,7 @@ if git -C "$ROOT" rev-parse --verify -q "$BASE^{commit}" >/dev/null; then
 fi
 new_version="$(tr -d '[:space:]' < "$ROOT/VERSION" 2>/dev/null || true)"
 if [[ -n "$new_version" && "$old_version" != "$new_version" ]]; then
-  if [[ -z "$old_version" ]] || [[ "$(printf '%s\n%s\n' "$old_version" "$new_version" | sort -V | tail -1)" == "$new_version" ]]; then
+  if [[ -z "$old_version" ]] || newer_than "$new_version" "$old_version"; then
     ok "规范本体有改动，VERSION 抬到了 $new_version（原 ${old_version:-无}）"
     exit 0
   fi

@@ -3,6 +3,42 @@
 规则与门禁的版本历史。`CLAUDE.md` 与 `rules/*.md` 不留历史节（design-doc-discipline），
 历史一律记在这里；逐条改动细节见 `git log`，提交信息即变更说明。
 
+## 0.0.80 — 2026-12-16
+
+**一次审核技能与脚本之后的修正：改掉一批漏判与误判；gate、decide、halt 三个技能去掉重复、补上缺的阶段；终止了的会话不再被收工钩子拦；登记表、Rust 词法、读 I18N、版本比较、找本地阶段各收成一份共用的库。没有新加规则。**
+
+规则：
+- `communication-discipline.md`「转述别处的做法，带出处或原文」：写明「」与反引号里举的说法不判。
+
+技能：
+- `skills/gate/SKILL.md`：阶段表补上「代码文件长度」；「脚本执行位」「本地阶段判别力」「工具层的闸」三行按脚本现在判的写全；「门禁自己也要能失败」一节换成「改了检查之后」，造样本的步骤指到 `rules/sop-first.md`。
+- `skills/decide/SKILL.md`：第 2 条改成决策牵连到 `kb/invariants.md` 里的不变量的，不变量和实现它的检查同一次改；去掉三处重复。
+- `skills/halt/SKILL.md`：删掉与第 4 步重复的一条。
+- `install.sh`：技能桩与 agent 桩的末行改成一句「不把正文抄到这里」。已经铺好的桩不用重铺。
+
+漏判与误判：
+- `doc-lint.sh`：围栏前有制表符时也认得出；前一份文件的围栏没闭合不再带偏后一份；不变量编号那一段跳过历史节，只认行首的表格行；排除表里 `./` 开头的路径生效；项目根可以传相对路径；登记简称里带别的编号时，内层括注前有空格也去得掉。
+- `doc-lint-fix-names.py`：引用的边界与 doc-lint 对齐；前面是 `/`、后面紧跟 `-` 或 `.` 的不补，逐处列成要手改，退 1。
+- `borrowed-convention.py`：引号与反引号里的句末标点不切句，里面举的说法不判。
+- `courtesy-phrase.py`：只判这一轮的回复，这一轮没写字的不去判上一轮的；终止了的会话收工时不判。`unanswered-message.py` 同样不判终止了的会话。
+- `message-target.py`：工作目录名带 `-` 的，停了的会话的默认名也认得出。
+- `show-me-test.sh`：字符串里写的测试标记不算测试。
+- `shell-lint.sh`：`# shell-lint:bytes-ok` 后面没写理由的判红。
+- `script-modes.sh`：`githooks/` 下的钩子也要求 `100755`；射程可以直接传文件，`gate.sh` 在本包自己的仓里把 `install.sh` 也交给它。
+- `code-length.py`、`source-files.py`：仓根那一层的脚本也管；C 字符串的原始字符串（`cr#"…"#`）照字符串认。
+- `env.sh`：缺 python3 或 GNU awk 时先报出来，不再在载入 `lib.sh` 时就断掉。
+- `i18n-sync.sh`：对照时不看 `__pycache__`，本机留下的字节码缓存不再让 `gate.sh --staged` 假红。
+
+合并重复的脚本：
+- `registry-table.py`（新）：「一行一条、`#` 后写理由」的登记表与 `.claude/kb-directories` 的读法；`root-entries.py`、`soft-links.py`、`evidence-exclude.py`、`code-name-lint.py`、`doc-lint-fix-names.py`、`number-name-sync.sh` 改用它。
+- `rust-lexer.py`（新）：Rust 与 WGSL 的注释、字符串、字符字面量怎么认；`code-length.py`、`comment-only-change.py`、`relay-timing-lint.py` 改用它。
+- `lib.sh`：新加 `exec_hook_judge`（七个只转交 JSON 的钩子外壳共用）、`package_i18n_value`（shell 一侧读 I18N 只在这一处）、`newer_than`（版本比较）、`local_stage_files`（找本地阶段）。
+- `preflight.py`：新加 `nested_gate_stages_in`，`gate-overlap.py` 与 `preflight-lint.py` 改用它。
+- `session-transcript.py`：新加 `halted`、`is_direct_user_input`、`prompt_text`、`already_shown`，几个收工钩子与 `halt-registration.py` 共用。
+- `comment-only-change.py`、`doc-lint-fix-names.py`：自证里核弄坏开关改走 `break-switch-selftest.py`；开关的值不认就退 2。
+- `selftest-gate-decisions.sh`（新）：`gate.sh` 判决逻辑的用例从 `selftest.sh` 拆出来；`selftest.sh` 里拷最小包的几处收成函数，删掉与各脚本自证重复的单开关用例。
+- 以上各项补了样本：`fixtures/doc-lint/` 下的 `fencetab`、`fenceacross`、`invhistok`、`excldot`、`innernamespace`，`fixtures/shell-lint/bytecutnoreason`，其余在各脚本的自证里。
+
 ## 0.0.79 — 2026-12-14
 
 **新加两节沟通规则「回复与消息用本包的语言」与「转述别人的结论，带出处」，「推测先去核实」扩到断言现状与时长估计；手敲命令拿管道末段 `tail`、`head`、`sed` 的退出码下判断的，执行前拒绝；doc-lint 在 kb 与规范文本之外的 `.md` 不判「」里照抄的原话；钩子可以经项目的合并入口分派。**

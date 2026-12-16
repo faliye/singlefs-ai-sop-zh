@@ -18,8 +18,8 @@ I18N_FILE="$PACKAGE_ROOT/I18N"
 
 # 清单只在参照仓里生成与校验；别的语言仓的对账依据是 SOURCE-MANIFEST.sha256。
 # `|| true`：I18N 不在时 sed 退 2，set -e 会当场把脚本带走、一个字都不打。
-THIS_LANGUAGE="$(sed -n 's/^this=//p' "$I18N_FILE" 2>/dev/null || true)"
-REFERENCE_LANGUAGE="$(sed -n 's/^reference=//p' "$I18N_FILE" 2>/dev/null || true)"
+THIS_LANGUAGE="$(package_i18n_value this)"
+REFERENCE_LANGUAGE="$(package_i18n_value reference)"
 # 校验退 77（本仓没有清单可判）；--update 是动作不是判定：什么也不做、退 0，bump.sh 照常往下走。
 if [[ -n "$THIS_LANGUAGE" && -n "$REFERENCE_LANGUAGE" && "$THIS_LANGUAGE" != "$REFERENCE_LANGUAGE" ]]; then
   head1 "规则清单"

@@ -49,6 +49,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from preflight import load_package_module, preflight  # noqa: E402
 SOURCE_FILES = load_package_module("source_files", "source-files.py")
 BREAK_SWITCH_SELFTEST = load_package_module("break_switch_selftest", "break-switch-selftest.py")
+RUST_LEXER = load_package_module("rust_lexer", "rust-lexer.py")
 
 MAXIMUM_CODE_LINES = 2000
 C_STYLE_COMMENT_SUFFIXES = (".rs", ".wgsl")
@@ -75,12 +76,9 @@ BREAK_SWITCHES = {
     "docstrings-counted": "python 的 docstring 不算",
     "heredoc-read-as-comments": "shell 的 heredoc 体里以 # 起头的行照代码算",
     "growth-allowed": "已经超了的文件再加长被拒",
+    "root-files-skipped": "整仓扫收仓根那一层的脚本",
 }
 
-RAW_STRING_START = re.compile(r'(?:b|c)?r(#*)"')
-# Rust 与 WGSL 里要停下来看的字符：换行、可能开注释的 /、开字符串或字符字面量的引号、原始字符串的前缀；别的字符成段跳过
-C_STYLE_INTERESTING = re.compile(r'[\n/"\']|(?<![0-9A-Za-z_])[bc]?r#*"')
-IDENTIFIER_CHARACTER = re.compile(r"[0-9A-Za-z_]")
 SHELL_HEREDOC_START = re.compile(r"(?<!<)<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 PYTHON_TOKENS_WITHOUT_CODE = {tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENCODING,
                               tokenize.ENDMARKER, tokenize.COMMENT}
@@ -94,10 +92,6 @@ SPLIT_REMEDY = (
 
 def break_switch() -> str:
     return os.environ.get(BREAK_ENVIRONMENT_VARIABLE, "")
-
-
-def is_identifier_character(character: str) -> bool:
-    return bool(IDENTIFIER_CHARACTER.match(character)) or (not character.isascii() and character.isalnum())
 
 
 @dataclasses.dataclass
@@ -118,81 +112,26 @@ def physical_line_count(text: str) -> int:
 
 
 def c_style_line_kinds(text: str) -> LineKinds:
-    """Rust 与 WGSL：`//` 到行尾、`/* */`（可嵌套）是注释；字符串、原始字符串、字符字面量里的不是。"""
+    """Rust 与 WGSL：注释与字面量怎么认在 rust-lexer.py；注释所在的行记注释，字面量与别的非空白字符所在的行记代码。"""
     line_kinds = LineKinds(physical_line_count(text), set(), set())
-    text_length, position, line_number = len(text), 0, 1
+    comment_lines = line_kinds.lines_with_code if break_switch() == "comments-counted" else line_kinds.lines_with_comment
 
-    def mark_span(kind_set: set, start: int, end: int, starting_line: int) -> int:
-        """text[start:end] 跨过的每一行都记进 kind_set（中间的空行在注释里不算、在字符串里本来就算），返回 end 所在的行号。"""
-        ending_line = starting_line + text.count("\n", start, end)
-        kind_set.update(range(starting_line, ending_line + 1))
-        return ending_line
+    def mark_code(start: int, end: int, starting_line: int) -> int:
+        """text[start:end] 是代码：有非空白字符的行记代码，返回 end 所在的行号。"""
+        for line_offset, line_piece in enumerate(text[start:end].split("\n")):
+            if line_piece.strip():
+                line_kinds.lines_with_code.add(starting_line + line_offset)
+        return starting_line + text.count("\n", start, end)
 
-    while position < text_length:
-        next_interesting = C_STYLE_INTERESTING.search(text, position)
-        stop = next_interesting.start() if next_interesting else text_length
-        if text[position:stop].strip():
-            line_kinds.lines_with_code.add(line_number)
-        position = stop
-        if position >= text_length:
-            break
-        character = text[position]
-        if character == "\n":
-            line_number += 1
-            position += 1
-            continue
-        if text.startswith("//", position):
-            end = text.find("\n", position)
-            end = text_length if end < 0 else end
-            if break_switch() != "comments-counted":
-                line_kinds.lines_with_comment.add(line_number)
-            else:
-                line_kinds.lines_with_code.add(line_number)
-            position = end
-            continue
-        if text.startswith("/*", position):
-            nesting_depth, end = 1, position + 2
-            while end < text_length and nesting_depth:
-                if break_switch() != "flat-block-comments" and text.startswith("/*", end):
-                    nesting_depth, end = nesting_depth + 1, end + 2
-                elif text.startswith("*/", end):
-                    nesting_depth, end = nesting_depth - 1, end + 2
-                else:
-                    end += 1
-            target_set = line_kinds.lines_with_code if break_switch() == "comments-counted" else line_kinds.lines_with_comment
-            line_number = mark_span(target_set, position, end, line_number)
-            position = end
-            continue
-        if break_switch() != "strings-not-skipped":
-            raw_string_start = RAW_STRING_START.match(text, position)
-            if raw_string_start and (position == 0 or not is_identifier_character(text[position - 1])):
-                closing = '"' + raw_string_start.group(1)
-                end = text.find(closing, raw_string_start.end())
-                end = text_length if end < 0 else end + len(closing)
-                line_number = mark_span(line_kinds.lines_with_code, position, end, line_number)
-                position = end
-                continue
-            if character == '"':
-                end = position + 1
-                while end < text_length and text[end] != '"':
-                    end += 2 if text[end] == "\\" else 1
-                end = min(end + 1, text_length)
-                line_number = mark_span(line_kinds.lines_with_code, position, end, line_number)
-                position = end
-                continue
-            if character == "'":
-                if position + 1 < text_length and text[position + 1] == "\\":
-                    end = text.find("'", position + 3)
-                    end = text_length if end < 0 else end + 1
-                elif position + 2 < text_length and text[position + 2] == "'":
-                    end = position + 3
-                else:
-                    end = position + 1
-                line_number = mark_span(line_kinds.lines_with_code, position, end, line_number)
-                position = end
-                continue
-        line_kinds.lines_with_code.add(line_number)
-        position += 1
+    line_number, cursor = 1, 0
+    for span_kind, start, end in RUST_LEXER.literal_and_comment_spans(
+            text, nested_block_comments=break_switch() != "flat-block-comments", literals=break_switch() != "strings-not-skipped"):
+        line_number = mark_code(cursor, start, line_number)
+        ending_line = line_number + text.count("\n", start, end)
+        # 跨行的注释与字面量跨过的每一行都记上：中间的空行在注释里不算代码、在字符串里本来就算
+        (comment_lines if span_kind.endswith("comment") else line_kinds.lines_with_code).update(range(line_number, ending_line + 1))
+        line_number, cursor = ending_line, end
+    mark_code(cursor, len(text), line_number)
     return line_kinds
 
 
@@ -296,7 +235,7 @@ def read_text(path: pathlib.Path) -> str:
 # ── 整仓扫 ─────────────────────────────────────────────
 
 def run_check(repository_root: pathlib.Path) -> int:
-    source_walk = SOURCE_FILES.walk_source_files(repository_root, CODE_SUFFIXES)
+    source_walk = SOURCE_FILES.walk_source_files(repository_root, CODE_SUFFIXES, root_files=break_switch() != "root-files-skipped")
     if break_switch():
         print(f"  ! {BREAK_ENVIRONMENT_VARIABLE}={break_switch()}：弄坏开关打开着（自证专用，门禁里不许设）")
     counts_by_suffix = {suffix: 0 for suffix in CODE_SUFFIXES}
@@ -421,6 +360,7 @@ COUNT_CASES = (
     ("嵌套的块注释整段不算", "lib.rs", "/* 外层 /* 里层 */ 还在注释里\n还在注释里 */\nfn main() {}\n", 1),
     ("代码后面跟着行尾注释照代码算", "lib.rs", "let value = 1; // 为什么\n/* 前 */ let other = 2;\n", 2),
     ("Rust 字符串里以 // 起头的行照代码算", "lib.rs", 'let text = "\n// 不是注释\n";\n', 3),
+    ("C 字符串的原始字符串里以 // 起头的行照代码算", "a.rs", 'let text = cr#"\n// 不是注释\n"#;\n', 3),
     ("原始字符串里的 /* 不开块注释", "lib.rs", 'let pattern = r#"/*"#;\nfn main() {}\n', 2),
     ("字符字面量里的引号不开字符串", "lib.rs", "fn quote<'text>(value: &'text str) -> char { '\"' }\n// 注释\n", 1),
     ("最后一行不带换行也算", "lib.rs", "fn main() {}", 1),
@@ -459,7 +399,21 @@ HOOK_CASES = (
     ("不是代码文件不管", None, "docs/notes.md", "Write", {"content": lines_of("文字\n", 3000)}, EXIT_PASSED),
     ("样本目录里的不管", None, "fixtures/big.py", "Write", {"content": lines_of("value = 1\n", 3000)}, EXIT_PASSED),
     ("项目外的文件不管", None, "../outside.py", "Write", {"content": lines_of("value = 1\n", 3000)}, EXIT_PASSED),
+    ("仓根那一层的脚本也管", None, "install.sh", "Write", {"content": lines_of("echo hi\n", 2001)}, EXIT_HOOK_BLOCKED),
 )
+
+
+def run_walk_cases() -> list:
+    """整仓扫的走法：仓根那一层的脚本收进来，点开头的与样本目录里的不收。"""
+    with tempfile.TemporaryDirectory() as selftest_directory:
+        project_root = pathlib.Path(selftest_directory)
+        for relative_path in ("install.sh", ".hidden.sh", "scripts/a.py", "fixtures/b.py"):
+            (project_root / relative_path).parent.mkdir(parents=True, exist_ok=True)
+            (project_root / relative_path).write_text("echo hi\n", encoding="utf-8")
+        walked_paths = SOURCE_FILES.walk_source_files(project_root, CODE_SUFFIXES,
+                                                      root_files=break_switch() != "root-files-skipped").relative_paths
+    expected_paths = ["install.sh", "scripts/a.py"]
+    return [] if walked_paths == expected_paths else [("整仓扫收仓根那一层的脚本", expected_paths, walked_paths)]
 
 
 def run_count_cases() -> list:
@@ -502,13 +456,13 @@ def run_hook_cases() -> list:
 
 
 def selftest() -> int:
-    misjudged_cases = run_count_cases() + run_hook_cases()
-    case_count = len(COUNT_CASES) + len(HOOK_CASES) + 2
+    misjudged_cases = run_count_cases() + run_hook_cases() + run_walk_cases()
+    case_count = len(COUNT_CASES) + len(HOOK_CASES) + 3
     exit_code = BREAK_SWITCH_SELFTEST.finish_selftest(__file__, BREAK_ENVIRONMENT_VARIABLE, BREAK_SWITCHES, misjudged_cases,
                                                       case_count, "code_line_count / judge_hook_input")
     if exit_code is not None:
         return exit_code
-    print(f"  ✓ code-length 自证：{case_count} 个样本判得对（数行 {len(COUNT_CASES)} 个、钩子 {len(HOOK_CASES) + 2} 个）；"
+    print(f"  ✓ code-length 自证：{case_count} 个样本判得对（数行 {len(COUNT_CASES)} 个、钩子 {len(HOOK_CASES) + 2} 个、整仓走法 1 个）；"
           f"{len(BREAK_SWITCHES)} 个弄坏开关逐个打开，各自红在点名的样本上")
     return 0
 

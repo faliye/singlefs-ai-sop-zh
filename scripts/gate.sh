@@ -25,7 +25,7 @@ PACKAGE_DIRECTORY="$(cd "$SCRIPTS_DIRECTORY/.." && pwd -P)"
 is_package_itself() { [[ "$(cd "$1" 2>/dev/null && pwd -P)" == "$PACKAGE_DIRECTORY" ]]; }
 # 族名（.claude/<族名>/ 那一段）。要定义在第一处用到它的地方（「规范版本不一致」的 howto）之前，
 # 否则 set -u 下那条拒绝一出口就是 unbound variable。
-package_family="$(sed -n 's/^family=//p' "$SCRIPTS_DIRECTORY/../I18N" 2>/dev/null || echo singlefs-ai-sop)"
+package_family="$(package_i18n_value family)"; package_family="${package_family:-singlefs-ai-sop}"
 
 # ── 参数：项目根与 --staged，顺序不限 ─────────────────────
 # 不许写死「$1 == --staged」：项目里的包装脚本（install.sh 铺的那几份包装）把项目根放在 $1、用户的参数接在后面，
@@ -117,7 +117,7 @@ if [[ $WANT_STAGED -eq 1 ]]; then
   elif [[ -s "$staged_scratch_directory/staged.patch" ]] && ! git -C "$staged_tree" apply --index "$staged_scratch_directory/staged.patch"; then
     die "暂存区的 diff 套不上 HEAD" "先 git status 看暂存区是不是基于当前 HEAD，再跑一次。"
   fi
-  staged_family="$(sed -n 's/^family=//p' "$SCRIPTS_DIRECTORY/../I18N" 2>/dev/null || true)"; staged_family="${staged_family:-singlefs-ai-sop}"
+  staged_family="$(package_i18n_value family)"; staged_family="${staged_family:-singlefs-ai-sop}"
   if [[ -d "$source_repository_root/.claude/$staged_family" && ! -d "$staged_tree/.claude/$staged_family" ]]; then
     mkdir -p "$staged_tree/.claude"; cp -r "$source_repository_root/.claude/$staged_family" "$staged_tree/.claude/"
   fi
@@ -357,7 +357,7 @@ fi
 # 这里的 $package_version 是正在跑的这份门禁所属包的版本，不一定是项目里装的那份副本。两者不同时
 # （例如有人直接跑了上游那份 gate.sh），这条检查测的就不是它名字说的东西，必须判红。
 upstream_version=""; upstream_directory=""
-for language in $(sed -n 's/^languages=//p' "$SCRIPTS_DIRECTORY/../I18N" 2>/dev/null); do
+for language in $(package_i18n_value languages); do
   # --staged 时 ROOT 是临时 worktree，兄弟目录要从原来的项目根找
   candidate_upstream_directory="$(cd "${STAGED_FROM:-$ROOT}/.." 2>/dev/null && pwd)/$package_family-$language"
   if [[ -f "$candidate_upstream_directory/VERSION" ]]; then upstream_version="$(cat "$candidate_upstream_directory/VERSION")"; upstream_directory="$candidate_upstream_directory"; break; fi
@@ -374,7 +374,7 @@ elif [[ -z "$upstream_version" ]]; then
         "要查就把上游 clone 到 $(cd "$ROOT/.." 2>/dev/null && pwd)/$package_family-<语言> 再跑。"
   # 只 warn 一句不够：这一项既不在通过列表里也不在未跑列表里，会从汇总的结论里消失。
   NOT_RUN+=("副本与上游同版本    本次未检查：兄弟目录里没有上游仓。clone 到 $(cd "$ROOT/.." 2>/dev/null && pwd)/$package_family-<语言> 再跑")
-elif [[ "$upstream_version" != "$package_version" && "$(printf '%s\n' "$upstream_version" "$package_version" | sort -V | tail -1)" == "$package_version" ]]; then
+elif newer_than "$package_version" "$upstream_version"; then
   # 副本比上游新：兄弟目录里的上游仓没更新到这一版（没拉，或者副本是从一份还没提交的上游拷的）。
   # 出路与「落后」相反；报成「落后」会把人支去重拷副本，拷回来的是旧版。
   bad "上游比副本旧：副本 $package_version，上游 $upstream_version（$upstream_directory）"
@@ -407,12 +407,13 @@ if ! is_package_itself "$ROOT" && [[ ! -f "$ROOT/.claude/preflight-dirs" ]]; the
 fi
 # 每条拒绝有没有出路是一回事，检查本身红不红得起来是另一回事，后者靠样本证明。
 run_stage "门禁判别力" bash "$SCRIPTS_DIRECTORY/selftest.sh"
-# rules/command-safety.md 里做成检查的那几条（shell-lint.sh 的 S1–S8）。
+# rules/command-safety.md 里做成检查的那几条（shell-lint.sh 的 S1 到 S10）。
 run_stage "shell 纪律" bash "$SCRIPTS_DIRECTORY/shell-lint.sh" ${LINT_EXTRA[@]+"${LINT_EXTRA[@]}"}
 # 暂存区里的执行位：手工只暂存「这一轮的」时写死 100644，可执行位就丢在历史里，而工作区那份还是可执行的，
 # 在工作区上跑的门禁看不出。同一道也判射程里的空目录：git 存不下，提交与 --staged 的临时树里没有它。
 MODE_CHECKED_DIRECTORIES=("$SCRIPTS_DIRECTORY"); [[ -d "$PROJECT_GATE_DIRECTORY" ]] && MODE_CHECKED_DIRECTORIES+=("$PROJECT_GATE_DIRECTORY")
 [[ -d "$ROOT/.claude/scripts" ]] && MODE_CHECKED_DIRECTORIES+=("$ROOT/.claude/scripts")
+is_package_itself "$ROOT" && [[ -f "$ROOT/install.sh" ]] && MODE_CHECKED_DIRECTORIES+=("$ROOT/install.sh")
 run_stage_may_skip "脚本执行位" "本次无对象可判：不在 git 仓库里，暂存区的模式无从判起" \
   bash "$SCRIPTS_DIRECTORY/script-modes.sh" "${MODE_CHECKED_DIRECTORIES[@]}"
 # 项目本地阶段自己会不会红：「门禁判别力」只覆盖共享脚本，恒绿的检查与真在跑的检查长得一模一样。
@@ -644,12 +645,8 @@ declare -A COVERED_BY=()
 head1 "项目本地阶段"
 LOCAL_STAGE_FILES=()
 if [[ -d "$PROJECT_GATE_DIRECTORY" ]]; then
-  while IFS= read -r local_stage_file; do [[ -n "$local_stage_file" ]] && LOCAL_STAGE_FILES+=("$local_stage_file"); done \
-    < <(find "$PROJECT_GATE_DIRECTORY" -maxdepth 1 -name '*.sh' \( -type f -o -type l \) | sort)
-  while IFS= read -r local_stage_file; do
-    [[ -n "$local_stage_file" ]] || continue
-    [[ "$(basename "$(dirname "$local_stage_file")")" == "$(basename "$local_stage_file" .sh)" ]] && LOCAL_STAGE_FILES+=("$local_stage_file")
-  done < <(find "$PROJECT_GATE_DIRECTORY" -mindepth 2 -maxdepth 2 -name '*.sh' \( -type f -o -type l \) | sort)
+  while IFS=$'\t' read -r _ local_stage_file; do [[ -n "$local_stage_file" ]] && LOCAL_STAGE_FILES+=("$local_stage_file"); done \
+    < <(local_stage_files "$PROJECT_GATE_DIRECTORY")
   # 两种形态各自排过序，合起来按阶段名重排一遍：阶段按文件名顺序跑是约定好的，形态混在一起也要守。
   if ((${#LOCAL_STAGE_FILES[@]})); then
     mapfile -t LOCAL_STAGE_FILES < <(for local_stage_file in "${LOCAL_STAGE_FILES[@]}"; do printf '%s\t%s\n' "$(basename "$local_stage_file" .sh)" "$local_stage_file"; done | sort | cut -f2-)

@@ -33,9 +33,6 @@ current_version=""
 [[ "$current_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "VERSION 读不出 x.y.z（读到「${current_version:-空}」）" \
   "用 bash scripts/bump.sh <x.y.z> 写 VERSION，不要手改。"
 
-newer_than() { # newer_than <候选版本> <对照版本> → 候选版本比对照版本新则返回 0
-  [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" == "$1" ]]
-}
 
 successor_of() { # successor_of <旧> <新> → 新是旧的紧后一版则返回 0
   local older_major older_minor older_patch newer_major newer_minor newer_patch

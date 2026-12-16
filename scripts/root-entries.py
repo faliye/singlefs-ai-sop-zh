@@ -45,6 +45,7 @@ import traceback
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from preflight import load_package_module, preflight  # noqa: E402
+REGISTRY_TABLE = load_package_module("registry_table", "registry-table.py")
 
 REGISTRY_RELATIVE_PATH = os.path.join('.claude', 'root-entries')
 # 本包自己要放在项目根的：git 的目录、install.sh 铺的 CLAUDE.md 与版本戳、装副本与登记表的 .claude。不用登记。
@@ -73,36 +74,12 @@ class CannotJudge(Exception):
 
 def read_registry(project_root):
     """读登记表 → (名字到理由的字典, 写坏了的行的说明列表)。没有这份文件就是空字典、没有问题。"""
-    registry_path = os.path.join(project_root, REGISTRY_RELATIVE_PATH)
-    registered_reasons, problems = {}, []
-    try:
-        with open(registry_path, encoding='utf-8', errors='replace') as registry_file:
-            registry_lines = registry_file.read().splitlines()
-    except FileNotFoundError:
-        return registered_reasons, problems
-    for line_number, raw_line in enumerate(registry_lines, start=1):
-        stripped_line = raw_line.strip()
-        if not stripped_line or stripped_line.startswith('#'):
-            continue
-        location = f'{REGISTRY_RELATIVE_PATH}:{line_number}'
-        if '#' not in stripped_line:
-            problems.append(f'{location} 没写理由：{stripped_line}')
-            continue
-        name_part, reason = stripped_line.split('#', 1)
-        entry_name, reason = name_part.strip(), reason.strip()
-        if entry_name.endswith('/'):
-            entry_name = entry_name[:-1]
+    def entry_name_of(written_name):
+        entry_name = written_name[:-1] if written_name.endswith('/') else written_name
         if not entry_name or '/' in entry_name or entry_name in ('.', '..'):
-            problems.append(f'{location} 名字不是项目根下的一层：「{name_part.strip()}」')
-            continue
-        if len(reason) < MINIMUM_REASON_CHARACTERS:
-            problems.append(f'{location} 理由不到 {MINIMUM_REASON_CHARACTERS} 个字：{entry_name}  # {reason}')
-            continue
-        if entry_name in registered_reasons:
-            problems.append(f'{location} 重复登记：{entry_name}')
-            continue
-        registered_reasons[entry_name] = reason
-    return registered_reasons, problems
+            return None, f'名字不是项目根下的一层：「{written_name}」'
+        return entry_name, None
+    return REGISTRY_TABLE.reason_table(project_root, REGISTRY_RELATIVE_PATH, MINIMUM_REASON_CHARACTERS, entry_name_of)
 
 
 def run_git(project_root, *arguments):

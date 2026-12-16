@@ -1,0 +1,2 @@
+exit=1
+want=evil.sh:4  shell-lint:bytes-ok 标记后面没写理由

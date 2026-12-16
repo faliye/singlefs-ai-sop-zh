@@ -2,14 +2,24 @@
 # admission: always 它查的就是此刻这台机器缺什么，每次查都可能不一样
 # run-condition: none 它自己就是查环境的：缺什么照报，不因为缺东西就不查
 # 环境自检。缺什么直接报什么，不猜、不降级、不静默跳过。
-source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+# lib.sh 一载入就要 GNU awk：先只载入 preflight.sh 判条件（缺 python3 由它报出来），再用纯 bash 查 awk，缺了报出来再退，不让 lib.sh 先停
+source "$(dirname "${BASH_SOURCE[0]}")/preflight.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
+awk_version_line="$(awk --version 2>/dev/null || true)"
+if [[ "$awk_version_line" != *GNU* ]]; then
+  printf '  ✗ 缺 GNU awk（gawk）：环境自检停在载入 lib.sh 之前，别的项要等它装上才查得了\n'
+  printf '  → 怎么办：装 gawk（Debian/Ubuntu：sudo apt install gawk），并让 PATH 里的 awk 指到它，再跑一次 bash scripts/env.sh\n'
+  exit 1
+fi
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 head1 "环境自检"
-missing_count=0
+missing_count=0; checked_count=0
 
 require_command() { # require_command <命令> <说明> <是否必须:hard|soft>
   local command_name="$1" description="$2" level="${3:-hard}" version_line
+  checked_count=$((checked_count+1))
   if command -v "$command_name" >/dev/null 2>&1; then
     version_line="$("$command_name" --version 2>/dev/null | head -1 || true)"
     ok "$command_name${version_line:+  ($version_line)}"
@@ -64,4 +74,4 @@ if [[ $missing_count -gt 0 ]]; then
   bad "环境自检失败：$missing_count 项缺失"   # gate-lint:summary
   exit 1
 fi
-ok "环境自检通过"
+ok "环境自检通过（查了 $checked_count 个命令与 4 项版本、功能）"

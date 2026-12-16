@@ -14,22 +14,23 @@
     ignore-not-numbers      不认 not-numbers 声明        → 「not-numbers 声明过的 Z3」那一项红
     ignore-local            不认页内定义                  → 「页内表格首列定义了 C120」那一项红
     ignore-kb-directories   不读 .claude/kb-directories   → 「登记在 .claude/kb-directories 里的目录」那一项红
+    fix-path-segments       前面是 / 或后面紧跟 - . 的也补 → 「后面紧跟 - 或前面是 / 的 D1」那一项红
 
 登记位只认 doc-lint.sh 认的两种（与它判登记位的那一段同一份判法）：
     表格上方单独一行 <!-- doc-lint:registry name-col=N -->，该表每行首列的编号即登记位，简称取第 N 列；
     登记标题 `## D1 <简称> —— 已定`，简称取编号之后、破折号之前那一段。
 补哪些：正文里（围栏代码块之外、历史节也算）孤零零的编号——后面没有紧跟「（」或「(」的；编号的形状与 doc-lint.sh 同：[A-Z]+-?[0-9]+([.][0-9]+)*。
 不补：登记位所在的那一行（登记标题行、登记表的行）；一个编号在登记位里有多处、或没有登记位的（那是 doc-lint 该红的事，不替它遮）；
-      前面紧挨着字母、数字、`-`、`.`、`_`、`/` 的（`-D1`、`e57_field`、路径里的）；
+      前面紧挨着字母、数字、`-`、`.`、`_` 的（`-D1`、`e57_field`），后面紧挨着字母、数字、`_`、`.数字` 的（与 doc-lint.sh 同）；
+      doc-lint 判缺简称、但多半是路径或文件名一段的：前面是 `/`，或后面紧跟 `-`、`.`（`notes/D1`、`D1-相关`、`D1.md`）——不补，逐处列成要手改；
       登记目录里被 <!-- doc-lint:not-numbers … --> 声明成术语的；
       要补的那一页自己像在定义它的（围栏与登记表之外，表格行首列就是它，或行首写成「N1：」「**N1**:」「N1 =」）：这一页的编号整页不补，列成补不了，由人判是页内局部名（改名）还是全局编号（手补）。
-退出码：0 补完（或没有要补的）；1 有编号补不了（登记多处或没登记，逐个列出）；2 用法错、文件不在。
+退出码：0 补完（或没有要补的）；1 有编号补不了（登记多处或没登记）或要手改，逐个列出；2 用法错、文件不在。
 """
 import glob
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 
@@ -37,11 +38,27 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from preflight import load_package_module, preflight  # noqa: E402
 PACKAGE_FAMILY = load_package_module('package_family', 'package-family.py')
+BREAK_SWITCH_SELFTEST = load_package_module('break_switch_selftest', 'break-switch-selftest.py')
+REGISTRY_TABLE = load_package_module('registry_table', 'registry-table.py')
 
-ENABLED_BREAK_SWITCH = os.environ.get("DOC_LINT_FIX_NAMES_BREAK", "")
+BREAK_ENVIRONMENT_VARIABLE = "DOC_LINT_FIX_NAMES_BREAK"
+ENABLED_BREAK_SWITCH = os.environ.get(BREAK_ENVIRONMENT_VARIABLE, "")
+# 弄坏开关 → 打开后自证必须红在哪个样本上
+BREAK_SWITCHES = {
+    "touch-registry": "登记标题那一行不动、正文里的 D1 补一处",
+    "ignore-not-numbers": "not-numbers 声明过的 Z3 不补也不列成补不了、D1 照补",
+    "ignore-local": "页内表格首列定义了 C120：整页不补它、列成页内定义，D1 照补",
+    "ignore-kb-directories": "登记在 .claude/kb-directories 里的目录应当收进登记位来源",
+    "fix-path-segments": "doc-lint 判缺简称、后面紧跟 - 或前面是 / 的 D1 不补、逐处列成要手改",
+}
 NUMBER_IDENTIFIER_PATTERN = r"[A-Z]+-?[0-9]+(?:[.][0-9]+)*"
 NUMBER_IDENTIFIER = re.compile(NUMBER_IDENTIFIER_PATTERN)
-REFERENCE_WITHOUT_SHORT_NAME = re.compile(r"(?<![A-Za-z0-9_./\-])(" + NUMBER_IDENTIFIER_PATTERN + r")(?![A-Za-z0-9_\-.（(])")
+# 认哪些算引用，与 doc-lint.sh 编号引用那一段的边界判法一致（前面不是字母、数字、`.`、`_`、`-`，后面不是字母、数字、`_`、`.数字`）；
+# 后面紧跟（或 ( 的是已经带了简称，不算缺简称的引用
+REFERENCE_WITHOUT_SHORT_NAME = re.compile(r"(?<![A-Za-z0-9_.\-])(" + NUMBER_IDENTIFIER_PATTERN + r")(?![A-Za-z0-9_（(]|\.[0-9])")
+# doc-lint 判它缺简称、但补进去多半会改坏的：前面是 /，或后面紧跟 - 、. （路径、文件名的一段）。不补，逐处列出来手改
+MANUAL_REFERENCE_PREVIOUS = "/"
+MANUAL_REFERENCE_FOLLOWING = ("-", ".")
 REGISTRY_MARK = re.compile(r"<!--\s*doc-lint:registry(?:\s+name-col=(\d+))?\s*-->")
 HEADING_REGISTRY = re.compile(r"^#+\s*(" + NUMBER_IDENTIFIER_PATTERN + r")[ \t](.*?)(?:——|—)")
 CODE_FENCE = re.compile(r"^[ \t]*```")
@@ -170,10 +187,10 @@ def code_spans(line):
 
 
 def fixed_text(path, text, short_name_by_identifier, duplicated_registration_counts, registry_line_positions, not_numbers=frozenset()):
-    """→ (改后的文本, 补了几处, [补不了的编号], [页内像有定义、没补的编号])。
+    """→ (改后的文本, 补了几处, [补不了的编号], [页内像有定义、没补的编号], [(行号, 编号) 要手改的])。
     反引号里的编号是命令或路径的一段，简称不能补进去：编号是那一段最后一个词时，简称补在闭合反引号后面
     （`replay.sh E1`（简称）——doc-lint 认这一形态）；夹在中间的 doc-lint 不判，这里不动也不列。"""
-    output_lines, fixed_count, unfixable_identifiers = [], 0, []
+    output_lines, fixed_count, unfixable_identifiers, manual_references = [], 0, [], []
     locally_defined_identifiers = locally_defined(text) if ENABLED_BREAK_SWITCH != "ignore-local" else set()
     in_fence = False
     for line_number, line in enumerate(text.split("\n"), 1):
@@ -204,7 +221,10 @@ def fixed_text(path, text, short_name_by_identifier, duplicated_registration_cou
                     edits.append((end, end, f"（{short_name_by_identifier[identifier]}）"))
                     fixed_count += 1
                 continue
-            if identifier in short_name_by_identifier:
+            if identifier in short_name_by_identifier and ENABLED_BREAK_SWITCH != "fix-path-segments" and (
+                    line[match.start() - 1:match.start()] == MANUAL_REFERENCE_PREVIOUS or line[match.end():match.end() + 1] in MANUAL_REFERENCE_FOLLOWING):
+                manual_references.append((line_number, identifier))
+            elif identifier in short_name_by_identifier:
                 edits.append((match.start(), match.end(), f"{identifier}（{short_name_by_identifier[identifier]}）"))
                 fixed_count += 1
             elif identifier in duplicated_registration_counts or re.match(r"^[A-Z]{1,2}-?\d", identifier):
@@ -215,17 +235,15 @@ def fixed_text(path, text, short_name_by_identifier, duplicated_registration_cou
     referenced_identifiers = {match.group(1) for match in REFERENCE_WITHOUT_SHORT_NAME.finditer(text)}
     skipped_as_local = sorted(identifier for identifier in locally_defined_identifiers & referenced_identifiers
                               if identifier not in not_numbers and (identifier in short_name_by_identifier or identifier in duplicated_registration_counts))
-    return "\n".join(output_lines), fixed_count, sorted(set(unfixable_identifiers)), skipped_as_local
+    return "\n".join(output_lines), fixed_count, sorted(set(unfixable_identifiers)), skipped_as_local, manual_references
 
 
 def registered_kb_directories(project_root):
-    """→ [绝对路径] 项目 .claude/kb-directories 登记的目录，调 lib.sh 的 kb_directories（与 doc-lint.sh 同一份判法）；登记写坏了抛 RuntimeError。"""
-    library_script_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib.sh")
-    kb_directories_run = subprocess.run(["bash", "-c", 'source "$1" && kb_directories "$2"', "_", library_script_path, project_root],
-                            capture_output=True, text=True)
-    if kb_directories_run.returncode != 0:
-        raise RuntimeError((kb_directories_run.stdout + kb_directories_run.stderr).strip())
-    return [line for line in kb_directories_run.stdout.split("\n") if line.strip()]
+    """→ [绝对路径] 项目 .claude/kb-directories 登记的目录（registry-table.py 的 kb_directory_paths，判法与 lib.sh 的 kb_directories 相同）；登记写坏了抛 RuntimeError。"""
+    try:
+        return [os.path.abspath(os.path.join(project_root, directory)) for directory in REGISTRY_TABLE.kb_directory_paths(project_root)]
+    except REGISTRY_TABLE.RegistryProblem as problem:
+        raise RuntimeError(f"{problem.message}；{problem.next_step}") from problem
 
 
 def default_registry_roots(project_root):
@@ -253,10 +271,13 @@ def run(paths, registry_roots, dry_run):
         text = open(path, encoding="utf-8", errors="replace").read()
         short_name_by_identifier, duplicated_registration_counts, registry_line_positions, not_numbers = registry_by_language.get(
             PACKAGE_FAMILY.file_language(path), ({}, {}, set(), frozenset()))
-        new_text, fixed_count, unfixable_identifiers, skipped_as_local = fixed_text(path, text, short_name_by_identifier, duplicated_registration_counts, registry_line_positions, not_numbers)
+        new_text, fixed_count, unfixable_identifiers, skipped_as_local, manual_references = fixed_text(path, text, short_name_by_identifier, duplicated_registration_counts, registry_line_positions, not_numbers)
         total_fixed += fixed_count
         for identifier in unfixable_identifiers:
             problems.append(f"{path}：{identifier} " + ("登记了多处，补不了" if identifier in duplicated_registration_counts else "没有登记位，补不了"))
+        for line_number, identifier in manual_references:
+            problems.append(f"{path}:{line_number}：{identifier} 前面是 /、或后面紧跟 - 或 .，像路径、文件名的一段，没补；"
+                            f"是路径就放进反引号，是引用就手补成「{identifier}（{short_name_by_identifier[identifier]}）」")
         for identifier in skipped_as_local:
             problems.append(f"{path}：{identifier} 这一页自己像在定义它（表格首列或行首「{identifier}：」），整页没补；"
                             f"是页内局部名就改个不与全局编号同形的名字，是全局编号就手补「{identifier}（{short_name_by_identifier.get(identifier, '简称')}）」")
@@ -270,7 +291,7 @@ def run(paths, registry_roots, dry_run):
     for problem in problems:
         print(f"  ✗ {problem}")   # gate-lint:detail
     if problems:
-        print(f"  → 怎么办：没登记的先在 kb 里登记（登记表或带破折号的登记标题），重复的登记位收成一处，页内局部名按上面各行处理，再跑一次")
+        print(f"  → 怎么办：没登记的先在 kb 里登记（登记表或带破折号的登记标题），重复的登记位收成一处，页内局部名与要手改的按上面各行处理，再跑一次")
         return 1
     print(f"  ✓ {len(paths)} 份文件共{'会补' if dry_run else '补了'} {total_fixed} 处缺简称的引用（登记位 {sum(len(registry[0]) for registry in registry_by_language.values())} 个）")
     return 0
@@ -291,47 +312,52 @@ def selftest():
         short_name_by_identifier, duplicated_registration_counts, registry_line_positions = registry_of(sorted(glob.glob(os.path.join(kb_directory, "**", "*.md"), recursive=True)))
         checked_count += 1
         if short_name_by_identifier.get("D1") != "数据可移动性" or short_name_by_identifier.get("C120") != "撤回没回扫" or short_name_by_identifier.get("C121") != "又一条":
-            failures.append(f"登记位应当收到 D1、C120、C121，实际 {short_name_by_identifier}")
+            failures.append(("登记位应当收到 D1、C120、C121", "对", f"{short_name_by_identifier}"))
         text = open(note_path, encoding="utf-8").read()
-        new_text, fixed_count, unfixable_identifiers, _ = fixed_text(note_path, text, short_name_by_identifier, duplicated_registration_counts, registry_line_positions)
+        new_text, fixed_count, unfixable_identifiers, _, _ = fixed_text(note_path, text, short_name_by_identifier, duplicated_registration_counts, registry_line_positions)
         checked_count += 1
         expected_note_line = "按 D1（数据可移动性） 与 C120（撤回没回扫） 办；D1（数据可移动性） 已经带了；路径 kb/decisions/01-D1.md 与 e57_field 不动；-D1 不动。"
         if fixed_count != 2 or expected_note_line not in new_text or "D1 在代码块里不动" not in new_text or "D1（数据可移动性）（" in new_text:
-            failures.append(f"应当只补两处、不碰带简称的、路径里的、代码块里的，实际补 {fixed_count}：\n{new_text}")
+            failures.append(("应当只补两处、不碰带简称的、路径里的、代码块里的", "对", f"补 {fixed_count}：\n{new_text}"))
         checked_count += 1
         if unfixable_identifiers != ["X9"]:
-            failures.append(f"没登记的 X9 应当列成补不了，实际 {unfixable_identifiers}")
+            failures.append(("没登记的 X9 应当列成补不了", "对", f"{unfixable_identifiers}"))
         registry_path = os.path.join(kb_directory, "decisions", "01-data-mobility.md")
         registry_text = open(registry_path, encoding="utf-8").read()
-        registry_fixed_text, registry_fixed_count, _, _ = fixed_text(registry_path, registry_text, short_name_by_identifier, duplicated_registration_counts, registry_line_positions)
+        registry_fixed_text, registry_fixed_count, _, _, _ = fixed_text(registry_path, registry_text, short_name_by_identifier, duplicated_registration_counts, registry_line_positions)
         checked_count += 1
         if "## D1 数据可移动性 —— 已定" not in registry_fixed_text or registry_fixed_count != 1:
-            failures.append(f"登记标题那一行不动、正文里的 D1 补一处，实际补 {registry_fixed_count}：\n{registry_fixed_text}")
+            failures.append(("登记标题那一行不动、正文里的 D1 补一处", "对", f"补 {registry_fixed_count}：\n{registry_fixed_text}"))
         code_path = os.path.join(kb_directory, "code.md")
         code_text = "复跑 `bash replay.sh C120` 与 `C121_ROOT=1 run`，别碰 `run C121 now` 与 `已带 C120`（撤回没回扫）。\n"
-        code_fixed_text, code_fixed_count, code_unfixable, _ = fixed_text(code_path, code_text, short_name_by_identifier, duplicated_registration_counts, registry_line_positions)
+        code_fixed_text, code_fixed_count, code_unfixable, _, _ = fixed_text(code_path, code_text, short_name_by_identifier, duplicated_registration_counts, registry_line_positions)
         checked_count += 1
         if (code_fixed_text != "复跑 `bash replay.sh C120`（撤回没回扫） 与 `C121_ROOT=1 run`，别碰 `run C121 now` 与 `已带 C120`（撤回没回扫）。\n"
                 or code_fixed_count != 1 or code_unfixable != []):
-            failures.append(f"反引号里收尾的编号把简称补到闭合反引号后面、夹在中间的不动也不列、标识符里的与已带的不动，实际补 {code_fixed_count}、补不了 {code_unfixable}：\n{code_fixed_text}")
+            failures.append(("反引号里收尾的编号把简称补到闭合反引号后面、夹在中间的不动也不列、标识符里的与已带的不动", "对", f"补 {code_fixed_count}、补不了 {code_unfixable}：\n{code_fixed_text}"))
         nested_path = os.path.join(kb_directory, "nested.md")
         nested_text = "引 C121（D1 之后的又一条） 与 D1。\n"
-        nested_fixed_text, nested_fixed_count, _, _ = fixed_text(nested_path, nested_text, short_name_by_identifier, duplicated_registration_counts, registry_line_positions)
+        nested_fixed_text, nested_fixed_count, _, _, _ = fixed_text(nested_path, nested_text, short_name_by_identifier, duplicated_registration_counts, registry_line_positions)
         checked_count += 1
         if nested_fixed_text != "引 C121（D1 之后的又一条） 与 D1（数据可移动性）。\n" or nested_fixed_count != 1:
-            failures.append(f"别的编号的简称括注里的 D1 不动、括注外的 D1 补一处，实际补 {nested_fixed_count}：\n{nested_fixed_text}")
+            failures.append(("别的编号的简称括注里的 D1 不动、括注外的 D1 补一处", "对", f"补 {nested_fixed_count}：\n{nested_fixed_text}"))
         open(os.path.join(kb_directory, "terms.md"), "w", encoding="utf-8").write("# 术语\n\n<!-- doc-lint:not-numbers Z3 -->\n")
         registry_files = sorted(glob.glob(os.path.join(kb_directory, "**", "*.md"), recursive=True))
         not_numbers = declared_not_numbers(registry_files)
-        terms_fixed_text, terms_fixed_count, terms_unfixable, _ = fixed_text(os.path.join(kb_directory, "terms-reference.md"), "求解用 Z3，按 D1 办。\n", short_name_by_identifier, duplicated_registration_counts, registry_line_positions, not_numbers)
+        terms_fixed_text, terms_fixed_count, terms_unfixable, _, _ = fixed_text(os.path.join(kb_directory, "terms-reference.md"), "求解用 Z3，按 D1 办。\n", short_name_by_identifier, duplicated_registration_counts, registry_line_positions, not_numbers)
         checked_count += 1
         if terms_unfixable or terms_fixed_count != 1 or "Z3（" in terms_fixed_text:
-            failures.append(f"not-numbers 声明过的 Z3 不补也不列成补不了、D1 照补，实际补 {terms_fixed_count}、补不了 {terms_unfixable}：\n{terms_fixed_text}")
+            failures.append(("not-numbers 声明过的 Z3 不补也不列成补不了、D1 照补", "对", f"补 {terms_fixed_count}、补不了 {terms_unfixable}：\n{terms_fixed_text}"))
         local_text = "# 实验页\n\n| 臂 | 做法 |\n|---|---|\n| C120 | 本页的一条臂 |\n\nC120 胜出，按 D1 办。\n"
-        local_fixed_text, local_fixed_count, _, local_skipped = fixed_text(os.path.join(kb_directory, "experiment-page.md"), local_text, short_name_by_identifier, duplicated_registration_counts, registry_line_positions)
+        local_fixed_text, local_fixed_count, _, local_skipped, _ = fixed_text(os.path.join(kb_directory, "experiment-page.md"), local_text, short_name_by_identifier, duplicated_registration_counts, registry_line_positions)
         checked_count += 1
         if local_skipped != ["C120"] or "C120（" in local_fixed_text or local_fixed_count != 1:
-            failures.append(f"页内表格首列定义了 C120：整页不补它、列成页内定义，D1 照补，实际补 {local_fixed_count}、页内定义 {local_skipped}：\n{local_fixed_text}")
+            failures.append(("页内表格首列定义了 C120：整页不补它、列成页内定义，D1 照补", "对", f"补 {local_fixed_count}、页内定义 {local_skipped}：\n{local_fixed_text}"))
+        boundary_text = "按 D1-相关的做；见 notes/D1 那页；结论是 D1.\n"
+        boundary_fixed_text, boundary_fixed_count, _, _, boundary_manual = fixed_text(os.path.join(kb_directory, "boundary.md"), boundary_text, short_name_by_identifier, duplicated_registration_counts, registry_line_positions)
+        checked_count += 1
+        if boundary_fixed_text != boundary_text or boundary_fixed_count != 0 or boundary_manual != [(1, "D1"), (1, "D1"), (1, "D1")]:
+            failures.append(("doc-lint 判缺简称、后面紧跟 - 或前面是 / 的 D1 不补、逐处列成要手改", "对", f"补 {boundary_fixed_count}、要手改 {boundary_manual}：\n{boundary_fixed_text}"))
         project_root = os.path.join(scratch_directory, "project")
         moved_kb_directory = os.path.join(project_root, "crates", "checker", "invariants")
         os.makedirs(moved_kb_directory)
@@ -341,19 +367,21 @@ def selftest():
         registry_roots_found = default_registry_roots(project_root)
         checked_count += 1
         if os.path.realpath(moved_kb_directory) not in {os.path.realpath(registry_root) for registry_root in registry_roots_found}:
-            failures.append(f"登记在 .claude/kb-directories 里的目录应当收进登记位来源，实际 {registry_roots_found}")
+            failures.append(("登记在 .claude/kb-directories 里的目录应当收进登记位来源", "对", f"{registry_roots_found}"))
     finally:
         shutil.rmtree(scratch_directory, ignore_errors=True)
-    for failure in failures:
-        print(f"  ✗ 自证：{failure}")   # gate-lint:detail
-    if failures:
-        print("    → 怎么办：看 registry_of() 与 fixed_text()；DOC_LINT_FIX_NAMES_BREAK=touch-registry 设着的话这里本来就该红")
-        return 1
-    print(f"  ✓ 自证通过（查了 {checked_count} 项）：两种登记位都认；登记目录照 .claude/kb-directories 收；not-numbers 声明过的不补不列；页内自己定义的编号整页不补、列出来；孤零零的编号补简称，带简称的、别的编号简称括注里的、路径与标识符里的、代码块里的、登记位那一行不动；反引号里收尾的编号把简称补到闭合反引号后面，夹在中间的不动也不列，没登记的列成补不了")
+    exit_code = BREAK_SWITCH_SELFTEST.finish_selftest(__file__, BREAK_ENVIRONMENT_VARIABLE, BREAK_SWITCHES, failures, checked_count,
+                                                      "registry_of / fixed_text / default_registry_roots")
+    if exit_code is not None:
+        return exit_code
+    print(f"  ✓ 自证通过（查了 {checked_count} 项，{len(BREAK_SWITCHES)} 个弄坏开关逐个打开，各自红在点名的样本上）：两种登记位都认；登记目录照 .claude/kb-directories 收；not-numbers 声明过的不补不列；页内自己定义的编号整页不补、列出来；孤零零的编号补简称，带简称的、别的编号简称括注里的、路径与标识符里的、代码块里的、登记位那一行不动，前面是 / 或后面紧跟 - . 的列成要手改；反引号里收尾的编号把简称补到闭合反引号后面，夹在中间的不动也不列，没登记的列成补不了")
     return 0
 
 
 def main(arguments):
+    if ENABLED_BREAK_SWITCH and ENABLED_BREAK_SWITCH not in BREAK_SWITCHES:
+        print(f"  ✗ {BREAK_ENVIRONMENT_VARIABLE} 的值不认：{ENABLED_BREAK_SWITCH}\n  → 怎么办：只认 {'、'.join(BREAK_SWITCHES)}；不是在自证里弄坏判据的话，不要设这个变量。")
+        return 2
     if arguments[:1] == ["--selftest"]:
         return selftest()
     paths, registry_roots, dry_run = [], [], False

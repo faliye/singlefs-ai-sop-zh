@@ -20,6 +20,13 @@ sys.dont_write_bytecode = True
 # 后台任务（run_in_background）的完成通知里带着发起它的那次工具调用的编号
 TOOL_USE_ID_IN_NOTIFICATION_RE = re.compile(r'<tool-use-id>([A-Za-z0-9_-]+)</tool-use-id>')
 
+# 终止（skills/halt/SKILL.md）：调 halt 技能（可带 `<前缀>:`），或用户直接输入 /halt 斜杠命令
+HALT_SKILL = re.compile(r"^(?:[\w.-]+:)?halt$")
+HALT_COMMAND = re.compile(r"^\s*(?:<command-name>\s*)?/(?:[\w.-]+:)?halt(?:\s|<|$)")
+# 会话记录里也算一条用户提示、但不是用户直接输入的：别的会话的消息、后台任务的完成通知、系统通知。
+# 「这一轮」从任何一条用户提示切（is_user_prompt）；「醒来」只认用户直接输入（is_direct_user_input）
+NOT_FROM_USER = re.compile(r"^\s*(?:<cross-session-message\b|<task-notification\b|\[SYSTEM NOTIFICATION|Another Claude session sent a message)")
+
 
 def transcript_entries(transcript_path, must_contain):
     """逐行流式读会话记录（JSONL），只解析含 must_contain 的行（一个字符串，或几个里含任一个）：
@@ -167,6 +174,47 @@ def is_user_prompt(entry):
         and not any(isinstance(block, dict) and block.get('type') == 'tool_result' for block in content)
 
 
+def prompt_text(entry):
+    """一条用户提示的文字：字符串照原样，分块的把文字块接起来。"""
+    message = entry.get('message')
+    content = message.get('content') if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(block.get('text', '') for block in content if isinstance(block, dict) and block.get('type') == 'text')
+    return ""
+
+
+def is_direct_user_input(text):
+    """用户自己敲进来的，不是别的会话的消息、后台任务与系统的通知。"""
+    return not NOT_FROM_USER.match(text)
+
+
+def halted(transcript_path):
+    """最近一次用户直接输入之后，这个会话终止了没有：调过 halt 技能，或者那次直接输入就是 /halt。"""
+    for line in lines_from_end(transcript_path):
+        if '"user"' not in line and '"assistant"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if entry.get('type') == 'assistant':
+            for block in content_blocks(entry):
+                block_input = block.get('input') if isinstance(block.get('input'), dict) else {}
+                if block.get('type') == 'tool_use' and block.get('name') == 'Skill' and HALT_SKILL.match(str(block_input.get('skill') or '')):
+                    return True
+        elif is_user_prompt(entry):
+            text = prompt_text(entry)
+            if HALT_COMMAND.match(text):
+                return True
+            if is_direct_user_input(text):
+                return False
+    return False
+
+
 def current_turn_assistant_texts(transcript_path):
     """最近一条用户提示之后 agent 写的每一段文字，按先后排；会话记录里没有用户提示时取整份。"""
     texts = []
@@ -227,3 +275,15 @@ def store_fingerprint(state_file, fingerprint):
             handle.write(fingerprint + '\n')
     except OSError:
         pass
+
+
+def already_shown(state_directory, hook_input, keys_with_fallbacks, listed, only_in_continuation):
+    """收工钩子「同一份红不连拦」：这一次要拦的（listed）与状态文件里记的上一次一样就放行，返回 True；否则记下这一次，返回 False 照拦。
+    only_in_continuation=True：只在被拦回来的续跑里（钩子输入的 stop_hook_active）放行；False：同一份整个会话只拦一次。
+    状态文件按 keys_with_fallbacks 里那几项分开（shown_state_file）。shell 写的钩子用 claude-hook-lib.sh 的 stop_hook_already_shown。"""
+    state_file = shown_state_file(state_directory, hook_input, keys_with_fallbacks)
+    fingerprint = fingerprint_of(listed)
+    if (hook_input.get('stop_hook_active') is True or not only_in_continuation) and stored_fingerprint(state_file) == fingerprint:
+        return True
+    store_fingerprint(state_file, fingerprint)
+    return False

@@ -22,12 +22,6 @@
 #
 #   session-checks.sh             从 stdin 读钩子的 JSON
 #   session-checks.sh --selftest  转给 session-checks.py --selftest：样本、整条钩子路径、弄坏开关
-HOOK_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$HOOK_DIRECTORY/../lib.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
-JUDGE_SCRIPT="$(cd "$HOOK_DIRECTORY/.." && pwd)/session-checks.py"
-
-if [[ "${1:-}" == "--selftest" ]]; then
-  exec python3 "$JUDGE_SCRIPT" --selftest
-fi
-exec python3 "$JUDGE_SCRIPT" --hook
+exec_hook_judge session-checks.py "$@"

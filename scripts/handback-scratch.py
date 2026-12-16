@@ -30,7 +30,6 @@
 输出：还在的每一个一行「<种类>\\t<路径>」，按路径排序；同一棵树里只报最外层那个。
 退出码：0 一个都不剩；1 还有；2 参数不对；3 判不了（会话记录读不了、认不出工具调用、有候选取不到创建时间、脚本自己出错）。
 """
-import importlib.util
 import json
 import os
 import re
@@ -41,7 +40,7 @@ import traceback
 # 开跑之前先判准入与运行条件（rules/preflight-discipline.md）；不写 __pycache__：门禁跑到一半冒出一个未跟踪的目录，「工作区跑的过程中没变」就对不上
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from preflight import preflight  # noqa: E402
+from preflight import load_package_module, preflight  # noqa: E402
 
 PACKAGE_SCRIPTS_DIRECTORY = os.path.dirname(os.path.realpath(__file__))
 
@@ -75,15 +74,6 @@ EXPLANATION_KEYWORDS = ('没删', '未删', '不删', '保留', '留着', '留�
                         'not deleted', 'not removed', 'kept', 'keep', 'not mine', '残し', '削除していない', '削除しない', '作っていない')
 # 这些字段装的是写进文件的内容或给人看的话，里面的路径是在「说」它，不是在那里干活
 CONTENT_FIELD_NAMES = {'content', 'old_string', 'new_string', 'new_source', 'edits', 'description', 'prompt', 'message'}
-
-
-def load_package_module(module_name, file_name):
-    sys.dont_write_bytecode = True
-    specification = importlib.util.spec_from_file_location(
-        module_name, os.path.join(PACKAGE_SCRIPTS_DIRECTORY, file_name))
-    module = importlib.util.module_from_spec(specification)
-    specification.loader.exec_module(module)
-    return module
 
 
 SESSION_TRANSCRIPT = load_package_module('session_transcript', 'session-transcript.py')

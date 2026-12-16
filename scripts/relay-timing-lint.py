@@ -60,6 +60,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from preflight import load_package_module, preflight  # noqa: E402
 # 扫哪些目录、跳过哪些冻结证据，与 duplicate-definitions.py 共用 source-files.py 的走法，不各抄一份。
 SOURCE_FILES = load_package_module("source_files", "source-files.py")
+RUST_LEXER = load_package_module("rust_lexer", "rust-lexer.py")
 SKIP_DIRECTORIES = SOURCE_FILES.SKIP_TOP_DIRECTORIES
 SCANNED_SUFFIXES = (".rs", ".py")
 WEAK_MODE_ENVIRONMENT_VARIABLE = "RELAY_TIMING_LINT_IGNORE_OUTPUT"
@@ -84,7 +85,6 @@ RUST_LINES_ITERATOR = re.compile(r"\.\s*lines\s*\(\s*\)")
 RUST_ITERATOR_CONSUMER = re.compile(
     r"\.\s*(?:collect|count|last|nth|next|find|find_map|fold|for_each|any|all|position|max|min|sum)\b"
 )
-RUST_RAW_STRING_START = re.compile(r'b?r(#*)"')
 
 PYTHON_TIMING_ATTRIBUTES = {"monotonic", "perf_counter", "time", "monotonic_ns", "perf_counter_ns", "time_ns"}
 PYTHON_TIMING_BARE_NAMES = {"monotonic", "perf_counter", "monotonic_ns", "perf_counter_ns"}
@@ -142,72 +142,16 @@ def previous_is_identifier_character(source: str, position: int) -> bool:
 
 
 def mask_rust_literals_and_comments(source: str) -> str:
-    """字符串、字符字面量与注释抹成空白、换行留着：偏移与行号不变，字面量里的括号与关键字不会带偏配对与匹配。"""
+    """字符串、字符字面量与注释抹成空白、换行留着：偏移与行号不变，字面量里的括号与关键字不会带偏配对与匹配。
+    注释与字面量怎么认在 rust-lexer.py；字节字面量（b"…"、b'x'）前面那个 b 一起抹掉。"""
     characters = list(source)
-    source_length = len(source)
-
-    def blank_out_range(start: int, end: int) -> None:
-        for character_index in range(start, min(end, source_length)):
+    for span_kind, start, end in RUST_LEXER.literal_and_comment_spans(source):
+        if span_kind in ("string", "char") and source[start] in "\"'" and start > 0 and source[start - 1] == "b" \
+                and not previous_is_identifier_character(source, start - 1):
+            start -= 1
+        for character_index in range(start, min(end, len(source))):
             if characters[character_index] != "\n":
                 characters[character_index] = " "
-
-    position = 0
-    while position < source_length:
-        current_character = source[position]
-        following_character = source[position + 1] if position + 1 < source_length else ""
-        if current_character == "/" and following_character == "/":
-            end = source.find("\n", position)
-            end = source_length if end == -1 else end
-            blank_out_range(position, end)
-            position = end
-            continue
-        if current_character == "/" and following_character == "*":
-            comment_nesting_depth = 1
-            cursor = position + 2
-            while cursor < source_length and comment_nesting_depth > 0:
-                if source.startswith("/*", cursor):
-                    comment_nesting_depth += 1
-                    cursor += 2
-                elif source.startswith("*/", cursor):
-                    comment_nesting_depth -= 1
-                    cursor += 2
-                else:
-                    cursor += 1
-            blank_out_range(position, cursor)
-            position = cursor
-            continue
-        raw_string_match = RUST_RAW_STRING_START.match(source, position)
-        if raw_string_match and not previous_is_identifier_character(source, position):
-            raw_string_terminator = '"' + raw_string_match.group(1)
-            end = source.find(raw_string_terminator, raw_string_match.end())
-            end = source_length if end == -1 else end + len(raw_string_terminator)
-            blank_out_range(position, end)
-            position = end
-            continue
-        starts_byte_literal = current_character == "b" and not previous_is_identifier_character(source, position)
-        if current_character == '"' or (starts_byte_literal and following_character == '"'):
-            cursor = position + (2 if current_character == "b" else 1)
-            while cursor < source_length and source[cursor] != '"':
-                cursor += 2 if source[cursor] == "\\" else 1
-            end = cursor + 1
-            blank_out_range(position, end)
-            position = end
-            continue
-        if current_character == "'" or (starts_byte_literal and following_character == "'"):
-            content_start = position + (1 if current_character == "'" else 2)
-            if content_start < source_length and source[content_start] == "\\":
-                closing_quote_index = source.find("'", content_start + 2)
-                end = source_length if closing_quote_index == -1 else closing_quote_index + 1
-                blank_out_range(position, end)
-                position = end
-                continue
-            if content_start + 1 < source_length and source[content_start + 1] == "'":
-                blank_out_range(position, content_start + 2)
-                position = content_start + 2
-                continue
-            position += 1  # 生命周期或循环标签，不是字面量
-            continue
-        position += 1
     return "".join(characters)
 
 

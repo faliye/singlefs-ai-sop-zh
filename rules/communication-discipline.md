@@ -53,7 +53,7 @@
 
 拿不准原文是什么，先读一遍再派。只写出你理解的内容（「同一口径：取限定名」）不算出处。
 
-钩子 `scripts/claude-hooks/borrowed-convention-guard.sh`（判定在 `scripts/borrowed-convention.py`，认的借用说法以它的 `BORROW_PHRASES` 为准）在派子 agent 与 SendMessage 之前判，没带的拒绝。出处指得对不对，它不判。
+钩子 `scripts/claude-hooks/borrowed-convention-guard.sh`（判定在 `scripts/borrowed-convention.py`，认的借用说法以它的 `BORROW_PHRASES` 为准）在派子 agent 与 SendMessage 之前判，没带的拒绝。「」与反引号里举的说法不判；出处指得对不对，它不判。
 
 ## 收工前核一遍别的会话发来的消息
 

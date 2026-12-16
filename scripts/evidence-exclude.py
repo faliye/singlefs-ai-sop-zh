@@ -11,22 +11,20 @@ import sys
 
 # 不写 __pycache__：避免门禁跑的过程中生成未跟踪文件
 sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from preflight import load_package_module  # noqa: E402
+REGISTRY_TABLE = load_package_module("registry_table", "registry-table.py")
 
 
 def frozen_evidence_directories(repository_root):
-    """登记的目录，相对项目根，去掉结尾的 `/`；按前缀跳过时由调用方补上 `/`。清单不在就是空的。"""
+    """登记的目录，相对项目根，去掉开头的 `./` 与结尾的 `/`；按前缀跳过时由调用方补上 `/`。清单不在就是空的。"""
     registered_directories = []
-    try:
-        with open(os.path.join(str(repository_root), '.claude', 'doc-lint-exclude'), encoding='utf-8') as exclude_file:
-            for line in exclude_file:
-                registered_path = line.split('#')[0].strip()
-                while registered_path.startswith('./'):
-                    registered_path = registered_path[2:]
-                registered_path = registered_path.rstrip('/')
-                if registered_path:
-                    registered_directories.append(registered_path)
-    except OSError:
-        pass
+    for registered_path in REGISTRY_TABLE.first_fields(repository_root, os.path.join('.claude', 'doc-lint-exclude')):
+        while registered_path.startswith('./'):
+            registered_path = registered_path[2:]
+        registered_path = registered_path.rstrip('/')
+        if registered_path:
+            registered_directories.append(registered_path)
     return tuple(registered_directories)
 
 

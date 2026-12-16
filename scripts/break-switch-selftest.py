@@ -6,7 +6,7 @@
   环境变量里开着弄坏开关时按开关报；没开时判错就点名，再逐个开关另起子进程跑 `<脚本> --selftest`，
   要求退出码 1、输出里有「判错的样本：<点名的样本>（」。
 
-不单独跑，由 duplicate-definitions.py、code-name-lint.py、borrowed-convention.py 按路径载入（preflight.py 的 load_package_module），函数照原名调。
+不单独跑，由带 --selftest 与弄坏开关的 python 门禁与钩子按路径载入（preflight.py 的 load_package_module），函数照原名调；谁在用，grep `finish_selftest`。
 """
 import os
 import subprocess

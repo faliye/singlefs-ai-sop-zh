@@ -131,7 +131,7 @@ skip_expansion_kind() { # skip_expansion_kind <跳过词与展开的片段> <计
 failure_count=0; checked_rejection_count=0; scanned_file_count=0
 for scan_root in "${SCAN_ROOTS[@]}"; do
 # 装进项目的 SOP 副本不扫：副本里的样本是故意写坏的，项目里单跑这个 lint 时会被当成项目自己的违规。
-PACKAGE_FAMILY_NAME="$(sed -n 's/^family=//p' "$PACKAGE_SCRIPTS_DIRECTORY/../I18N" 2>/dev/null || true)"
+PACKAGE_FAMILY_NAME="$(package_i18n_value family)"
 EXCLUDED_PATH_ARGUMENTS=(-not -path "$scan_root/scripts/fixtures/*" -not -path "$scan_root/fixtures/*" -not -name "*.case.sh" -not -path "$scan_root/.claude/${PACKAGE_FAMILY_NAME:-singlefs-ai-sop}/*")
 while IFS= read -r scanned_file; do
   relative_path="${scanned_file#"$scan_root"/}"

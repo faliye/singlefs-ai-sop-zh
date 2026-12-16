@@ -43,7 +43,6 @@
   77 这一次没有新加或改动门禁与钩子，或不在 git 仓里（无对象可判，不算通过）。
 """
 import ast
-import importlib.util
 import io
 import os
 import re
@@ -55,7 +54,7 @@ import traceback
 # 开跑之前先判准入与运行条件（rules/preflight-discipline.md）；不写 __pycache__：门禁跑到一半冒出一个未跟踪的目录，「工作区跑的过程中没变」就对不上
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from preflight import preflight, project_gate_directory as registered_gate_directory, \
+from preflight import load_package_module, nested_gate_stages_in, preflight, project_gate_directory as registered_gate_directory, \
     project_hooks_directory as registered_hooks_directory  # noqa: E402
 
 PACKAGE_SCRIPTS_DIRECTORY = os.path.dirname(os.path.realpath(__file__))
@@ -111,15 +110,6 @@ class CannotJudge(Exception):
         self.next_step = next_step
 
 
-def load_package_module(module_name, file_name):
-    sys.dont_write_bytecode = True
-    specification = importlib.util.spec_from_file_location(
-        module_name, os.path.join(PACKAGE_SCRIPTS_DIRECTORY, file_name))
-    module = importlib.util.module_from_spec(specification)
-    specification.loader.exec_module(module)
-    return module
-
-
 HOOK_REGISTRATIONS = load_package_module('hook_registrations', 'hook-registrations.py')
 # 读会话记录只在 session-transcript.py 一处，收工钩子 handback-scratch-check.sh 调的 handback-scratch.py 也用它
 SESSION_TRANSCRIPT = load_package_module('session_transcript', 'session-transcript.py')
@@ -149,19 +139,6 @@ def top_level_files(directory, suffixes):
         if os.path.isfile(full_path) and (suffixes is None or entry_name.endswith(suffixes)):
             top_level_file_paths.append(full_path)
     return top_level_file_paths
-
-
-def nested_gate_stages_in(gate_directory):
-    """新形态门禁阶段：`<gate_directory>/<名>/<名>.sh`，与扁平的 `<gate_directory>/<名>.sh` 过渡期并存。
-    同目录下的用例文件 `*.case.sh` 是喂给阶段的数据，不算门禁，不参与比对。"""
-    if not os.path.isdir(gate_directory):
-        return []
-    nested_stage_scripts = []
-    for stage_name in sorted(os.listdir(gate_directory)):
-        candidate = os.path.join(gate_directory, stage_name, stage_name + '.sh')
-        if os.path.isfile(candidate):
-            nested_stage_scripts.append(candidate)
-    return nested_stage_scripts
 
 
 def expand_project_directory(text, project_root):

@@ -190,9 +190,7 @@ name: $agent_name
 description: $(sed -n 's/^description: //p' "$agent_file" | head -1)
 ---
 
-正文在共享层，读它：\`.claude/singlefs-ai-sop/agents/$agent_name.md\`
-
-**不要把正文抄到这里。** 正文只该有一处，抄一份就多出第二处，两处早晚说不同的话。
+正文在共享层，读它：\`.claude/singlefs-ai-sop/agents/$agent_name.md\`。不把正文抄到这里。
 STUB
 done
 
@@ -206,9 +204,7 @@ name: $skill_name
 description: $(sed -n 's/^description: //p' "$skill_directory/SKILL.md" | head -1)
 ---
 
-正文在共享层，读它：\`.claude/singlefs-ai-sop/skills/$skill_name/SKILL.md\`
-
-**不要把正文抄到这里。** 正文只该有一处，抄一份就多出第二处，两处早晚说不同的话。
+正文在共享层，读它：\`.claude/singlefs-ai-sop/skills/$skill_name/SKILL.md\`。不把正文抄到这里。
 STUB
 done
 
@@ -266,8 +262,7 @@ fi
 # 戳只许往上走。副本比戳旧时（另一个人拷了旧副本、或者拷到一半），照写就是把戳**降级**，
 # 而戳是入库的：降级会顺着提交传给所有人，门禁从此按旧规矩判（审计实测这条路是通的）。
 stamped_version="$(cat "$ROOT/.singlefs-ai-sop-version" 2>/dev/null || true)"
-if [[ -n "$stamped_version" && "$stamped_version" != "$PACKAGE_VERSION" \
-      && "$(printf '%s\n' "$stamped_version" "$PACKAGE_VERSION" | sort -V | tail -1)" == "$stamped_version" ]]; then
+if [[ -n "$stamped_version" ]] && newer_than "$stamped_version" "$PACKAGE_VERSION"; then
   bad "不给版本戳降级：项目现在声明 $stamped_version，而这份副本是 $PACKAGE_VERSION"
   howto "副本比项目声明的版本旧——多半是拷了一份旧的，或者拷到一半。" \
         "先把副本换成 $stamped_version 或更新的那一版（从兄弟目录的上游仓拷），再跑 install.sh。" \

@@ -72,7 +72,7 @@ test_lines="$test_lines$untracked_tests"
 tests_content_ok=""
 while IFS= read -r test_file; do
   [[ -n "$test_file" && -f "$PROJECT_ROOT/$test_file" ]] || continue
-  if [[ "$(strip_comments < "$PROJECT_ROOT/$test_file" | grep -cE "$TEST_MARKER_PATTERN" || true)" != 0 ]]; then tests_content_ok=1; break; fi   # grep -q 在管道末端会让上游拿 SIGPIPE，原因同扫未跟踪文件那段循环里的注释
+  if [[ "$(strip_comments < "$PROJECT_ROOT/$test_file" | strip_strings | grep -cE "$TEST_MARKER_PATTERN" || true)" != 0 ]]; then tests_content_ok=1; break; fi   # grep -q 在管道末端会让上游拿 SIGPIPE，原因同扫未跟踪文件那段循环里的注释
 done <<< "$test_files"
 
 if [[ -z "$code_changed" ]]; then

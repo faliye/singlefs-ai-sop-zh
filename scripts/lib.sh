@@ -76,6 +76,37 @@ PATTERN_PGREP_RE="$CMD_POS$COMMAND_PATH_PREFIX_RE"'pgrep([[:space:]]+-[[:alnum:]
 # 引号或行尾（排掉 `$((1<<SHIFT))`）；注释行（`# 用法：python3 - <<PY`）由调用方在判之前跳过。定界符是第 2 个捕获组。
 HEREDOC_RE="(^|[^<])<<-?[[:space:]]*['\"]?([A-Za-z_][A-Za-z0-9_]*)(['\"[:space:]]|\$)"
 
+# 项目登记的门禁目录下有哪些本地阶段：扁平的 <门禁目录>/<名>.sh（旧形态），与嵌套的 <门禁目录>/<名>/<名>.sh（新形态，
+# 同目录下的 <用例>.case.sh 是它的用例，不算阶段）。符号链接也算。python 一侧的同一份找法是 preflight.py 的 nested_gate_stages_in。
+local_stage_files() { # local_stage_files <门禁目录> → 一行一个「flat 或 nested<Tab>路径」，先扁平后嵌套，各自按路径排
+  local gate_directory="$1" stage_file
+  [[ -d "$gate_directory" ]] || return 0
+  find "$gate_directory" -maxdepth 1 -name '*.sh' \( -type f -o -type l \) | sort | sed 's/^/flat\t/'
+  while IFS= read -r stage_file; do
+    [[ -n "$stage_file" && "$stage_file" != *.case.sh ]] || continue
+    [[ "$(basename "$(dirname "$stage_file")")" == "$(basename "$stage_file" .sh)" ]] && printf 'nested\t%s\n' "$stage_file"
+  done < <(find "$gate_directory" -mindepth 2 -maxdepth 2 -name '*.sh' \( -type f -o -type l \) | sort)
+}
+
+# 版本号比新旧只在这一处：按 sort -V 排（0.0.9 < 0.0.10），一样的不算新
+newer_than() { # newer_than <候选版本> <对照版本> → 候选版本比对照版本新则返回 0
+  [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" == "$1" ]]
+}
+
+# 本包 I18N 里一个键的值（family、this、reference、languages），没有这一行或 I18N 不在时是空串。shell 一侧读 I18N 只在这一处；
+# I18N 不在时 sed 退 2，`|| true` 不能省：调用方开着 set -e 与 pipefail。
+PACKAGE_I18N_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/I18N"
+package_i18n_value() { sed -n "s/^$1=//p" "$PACKAGE_I18N_FILE" 2>/dev/null | head -1 || true; } # package_i18n_value <键>
+
+# 钩子外壳（scripts/claude-hooks/ 下只转交 JSON 的那几份）把判定整个交给 scripts/ 下的一份 python：
+# 带 --selftest 转给它的 --selftest，否则从 stdin 读钩子的 JSON 转给它的 --hook。外壳自己先调 preflight，再调这一行。
+exec_hook_judge() { # exec_hook_judge <scripts/ 下的判定脚本文件名> [--selftest]
+  local judge_script
+  judge_script="$(cd "$(dirname "${BASH_SOURCE[1]}")/.." && pwd)/$1"
+  if [[ "${2:-}" == "--selftest" ]]; then exec python3 "$judge_script" --selftest; fi
+  exec python3 "$judge_script" --hook
+}
+
 # 给人看的输出截到 N 个字节以内、不留半个字：先按字节截，再丢掉截断处不成字的尾巴（shell-lint 的 S10 判往人看的输出里按字节截的写法）。
 clip_text() { cut -c "1-$1" | iconv -c -f UTF-8 -t UTF-8 2>/dev/null; }
 

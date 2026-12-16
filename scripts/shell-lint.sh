@@ -97,6 +97,8 @@ s5_joined_with_unguarded_segment() { # s5_joined_with_unguarded_segment <变量�
 S6_BARE_WAIT_PATTERN="$CMD_POS"'wait[[:space:]]*;?[[:space:]]*(#.*)?$'
 S6_EXIT_COLLECTED_MARKER='shell-lint:exit-collected'
 S6_EXIT_COLLECTED_MARKER_WITH_REASON="$S6_EXIT_COLLECTED_MARKER"'[[:space:]]+[^[:space:]]'
+S10_BYTES_OK_MARKER='shell-lint:bytes-ok'
+S10_BYTES_OK_MARKER_WITH_REASON="$S10_BYTES_OK_MARKER"'[[:space:]]+[^[:space:]]'
 
 # S7：前段输出越大（git show / git diff）、机器越忙越容易撞上。
 # 复现：`set -uo pipefail; yes X | head -200000 | grep -q X` 稳定返回 141。
@@ -126,7 +128,7 @@ failure_count=0; checked_script_count=0
 for scan_root in "${SCAN_ROOTS[@]}"; do
 # 装进项目的 SOP 副本不扫：它由上游自己的门禁管，而它带着一整套故意写坏的样本，
 # 项目里单跑时会被当成项目自己的违规报出来。
-PACKAGE_FAMILY_NAME="$(sed -n 's/^family=//p' "$PACKAGE_SCRIPTS_DIRECTORY/../I18N" 2>/dev/null || true)"
+PACKAGE_FAMILY_NAME="$(package_i18n_value family)"
 EXCLUDED_PATH_ARGUMENTS=(-not -path "$scan_root/scripts/fixtures/*" -not -path "$scan_root/fixtures/*" -not -name "*.case.sh" -not -path "$scan_root/.claude/${PACKAGE_FAMILY_NAME:-singlefs-ai-sop}/*")
 while IFS= read -r scanned_file; do
   relative_path="${scanned_file#"$scan_root"/}"
@@ -275,8 +277,13 @@ while IFS= read -r scanned_file; do
   fi
 
   # ── S10 往人看的输出里按字节截 ──────────────────────────
-  if matched_lines="$(grep -nE "$S10_BYTE_CUT_PATTERN" "$scanned_file" | grep -vE '^[0-9]+:[[:space:]]*#' | grep -E "$S10_HUMAN_OUTPUT_PATTERN" | grep -v 'shell-lint:bytes-ok' || true)"; [[ -n "$matched_lines" ]]; then
+  if matched_lines="$(grep -nE "$S10_BYTE_CUT_PATTERN" "$scanned_file" | grep -vE '^[0-9]+:[[:space:]]*#' | grep -E "$S10_HUMAN_OUTPUT_PATTERN" | grep -vE "$S10_BYTES_OK_MARKER_WITH_REASON" || true)"; [[ -n "$matched_lines" ]]; then
     while IFS= read -r matched_line; do
+      if [[ "$matched_line" == *"$S10_BYTES_OK_MARKER"* ]]; then
+        bad "$relative_path:${matched_line%%:*}  $S10_BYTES_OK_MARKER 标记后面没写理由"
+        howto "照这个样子写：# $S10_BYTES_OK_MARKER 截的是十六进制摘要，只有 ASCII（rules/command-safety.md）。"
+        failure_count=$((failure_count+1)); continue
+      fi
       bad "$relative_path:${matched_line%%:*}  往人看的输出里按字节截（cut、head、tail 带 -c 这类）——多字节字会被截成半个"
       say "        $(printf '%s' "${matched_line#*:}" | clip_text 80)"
       howto "GNU 的 cut 带 -c、head 与 tail 带 -c 都按字节数；UTF-8 的汉字一个占三个字节，截在中间就留下半个字，读输出的一方按 UTF-8 解时报坏字节。" \

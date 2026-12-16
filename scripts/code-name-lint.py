@@ -47,6 +47,7 @@ GATE_OVERLAP = load_package_module("gate_overlap", "gate-overlap.py")
 EVIDENCE_EXCLUDE = load_package_module("evidence_exclude", "evidence-exclude.py")
 PACKAGE_FAMILY = load_package_module("package_family", "package-family.py")
 SOURCE_FILES = load_package_module("source_files", "source-files.py")
+REGISTRY_TABLE = load_package_module("registry_table", "registry-table.py")
 BREAK_SWITCH_SELFTEST = load_package_module("break_switch_selftest", "break-switch-selftest.py")
 
 REGISTRY_RELATIVE_PATH = os.path.join(".claude", "code-names")
@@ -127,31 +128,15 @@ def break_switch() -> str:
 
 
 def read_registry(project_root: str) -> tuple:
-    """返回（编译好的正则列表，问题列表）。"""
-    registry_path = os.path.join(project_root, REGISTRY_RELATIVE_PATH)
-    patterns = []
-    problems = []
-    try:
-        with open(registry_path, encoding="utf-8") as registry_file:
-            registry_lines = registry_file.read().splitlines()
-    except OSError:
-        return patterns, problems
-    for line_number, line_text in enumerate(registry_lines, start=1):
-        stripped_line = line_text.strip()
-        if not stripped_line or stripped_line.startswith("#"):
-            continue
-        pattern_text, separator, reason = stripped_line.partition("#")
-        pattern_text = pattern_text.strip()
-        reason = reason.strip()
-        location = f"{REGISTRY_RELATIVE_PATH}:{line_number}"
-        if not separator or len(reason) < MINIMUM_REASON_CHARACTERS:
-            problems.append(f"{location} 没写理由或理由不到 {MINIMUM_REASON_CHARACTERS} 个字：{stripped_line}")
-            continue
+    """返回（编译好的正则列表，问题列表）。表的读法（理由下限、重复登记）在 registry-table.py。"""
+    def pattern_text_of(pattern_text):
         try:
-            patterns.append(re.compile(pattern_text))
+            re.compile(pattern_text)
         except re.error as regex_error:
-            problems.append(f"{location} 正则写坏了（{regex_error}）：{pattern_text}")
-    return patterns, problems
+            return None, f"正则写坏了（{regex_error}）：{pattern_text}"
+        return pattern_text, None
+    pattern_reasons, problems = REGISTRY_TABLE.reason_table(project_root, REGISTRY_RELATIVE_PATH, MINIMUM_REASON_CHARACTERS, pattern_text_of)
+    return [re.compile(pattern_text) for pattern_text in pattern_reasons], problems
 
 
 def judged_text(line_text: str) -> str:
@@ -196,11 +181,9 @@ def kb_prefixes(project_root: str) -> tuple:
     """kb 文件在哪：项目登记的 kb 目录，没登记就是默认的那两处。"""
     registered = []
     try:
-        for line_text in pathlib.Path(project_root, KB_DIRECTORIES_RELATIVE_PATH).read_text(encoding="utf-8").splitlines():
-            directory = line_text.split("#", 1)[0].strip().strip("/")
-            if directory:
-                registered.append(directory + "/")
-    except (OSError, UnicodeDecodeError):
+        registered = [directory.strip("/") + "/" for directory in REGISTRY_TABLE.first_fields(project_root, KB_DIRECTORIES_RELATIVE_PATH)
+                      if directory.strip("/")]
+    except OSError:
         pass
     return tuple(registered) if registered else DEFAULT_KB_PREFIXES
 

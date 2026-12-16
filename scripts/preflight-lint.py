@@ -60,11 +60,14 @@ PACKAGE_EXCLUDED = {
     'scripts/session-transcript.py': '被 gate-overlap.py 与 handback-scratch.py import 的库，没有自己的入口',
     'scripts/package-family.py': '被 link-targets.py、preflight-lint.py 与 number-name-sync.sh 载入的库，没有自己的入口',
     'scripts/evidence-exclude.py': '被 link-targets.py、number-name-sync.sh 与 source-files.py 载入的库，没有自己的入口',
+    'scripts/rust-lexer.py': '被 code-length.py、comment-only-change.py 与 relay-timing-lint.py 载入的库（Rust 的注释与字面量怎么认），没有自己的入口',
+    'scripts/registry-table.py': '被 evidence-exclude.py、root-entries.py、soft-links.py、code-name-lint.py、doc-lint-fix-names.py 与 number-name-sync.sh 载入的库（登记表的读法），没有自己的入口',
     'scripts/source-files.py': '被 relay-timing-lint.py、duplicate-definitions.py 与 code-length.py 载入的库（扫全仓源码的走法），没有自己的入口',
-    'scripts/break-switch-selftest.py': '被 duplicate-definitions.py、code-name-lint.py、borrowed-convention.py、courtesy-phrase.py、unanswered-message.py、session-number-title.py、message-target.py、session-checks.py、halt-registration.py 与 code-length.py 载入的库（自证里逐个打开弄坏开关），没有自己的入口',
+    'scripts/break-switch-selftest.py': '被带 --selftest 与弄坏开关的 python 门禁与钩子载入的库（自证里逐个打开弄坏开关），没有自己的入口',
     'scripts/preflight.py': '它就是判条件的那一个：自己再判一遍自己，会把要转给被判脚本的 --force 吃掉',
     'scripts/preflight.sh': '被 lib.sh 与钩子 source 的函数库（preflight、preflight_record_success），不单独调',
     'scripts/selftest-repository-gates.sh': '被 selftest.sh 在原位 source 的一段用例，用的是它的断言器与变量，不单独调',
+    'scripts/selftest-gate-decisions.sh': '被 selftest.sh 在原位 source 的一段用例（gate.sh 的判决逻辑），用的是它的断言器与变量，不单独调',
 }
 # 项目要判的目录：项目登记的门禁目录（PREFLIGHT.project_gate_directory，默认 .claude/gate.d），加上 .claude/preflight-dirs 登记的那几处；
 # 项目登记的钩子目录（PREFLIGHT.project_hooks_directory，默认 .claude/hooks）与 .claude/scripts/ 不判：轻脚本不写准入（rules/preflight-discipline.md）。
@@ -142,18 +145,6 @@ def scripts_in(directory):
     if not os.path.isdir(directory):
         return []
     return sorted(os.path.join(directory, entry_name) for entry_name in os.listdir(directory) if is_script(os.path.join(directory, entry_name)))
-
-
-def nested_gate_stages_in(gate_directory):
-    """新形态门禁阶段：`<gate_directory>/<名>/<名>.sh`，与扁平的 `<gate_directory>/<名>.sh` 过渡期并存。"""
-    if not os.path.isdir(gate_directory):
-        return []
-    nested_stage_scripts = []
-    for stage_name in sorted(os.listdir(gate_directory)):
-        candidate = os.path.join(gate_directory, stage_name, stage_name + '.sh')
-        if is_script(candidate):
-            nested_stage_scripts.append(candidate)
-    return nested_stage_scripts
 
 
 def split_rust_entries_in(directory):
@@ -484,7 +475,7 @@ def main():
             excluded_entries.append((relative_path, reason))
     for path in scripts_in(os.path.join(repository_root, gate_directory)):
         category_by_script_path[path] = category_of(os.path.relpath(path, repository_root), gate_directory, hooks_directory)
-    for path in nested_gate_stages_in(os.path.join(repository_root, gate_directory)):
+    for path in PREFLIGHT.nested_gate_stages_in(os.path.join(repository_root, gate_directory)):
         category_by_script_path[path] = '门禁阶段'
     registered_directories = read_table(repository_root, PROJECT_REGISTERED_DIRECTORIES_FILE, findings)
     for line_number, relative_directory, _ in registered_directories:

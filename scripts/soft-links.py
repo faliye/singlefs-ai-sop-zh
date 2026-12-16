@@ -25,7 +25,8 @@ import traceback
 # 开跑之前先判准入与运行条件（rules/preflight-discipline.md）；不写 __pycache__：门禁跑到一半冒出一个未跟踪的目录，「工作区跑的过程中没变」就对不上
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from preflight import preflight  # noqa: E402
+from preflight import load_package_module, preflight  # noqa: E402
+REGISTRY_TABLE = load_package_module("registry_table", "registry-table.py")
 
 EXEMPT_RELATIVE_PATH = os.path.join('.claude', 'soft-link-exempt')
 MINIMUM_REASON_CHARACTERS = 4
@@ -49,38 +50,16 @@ class CannotJudge(Exception):
 
 def read_exempt_table(project_root):
     """读豁免表 → (路径到理由的字典, 写坏了的行的说明列表)。没有这份文件就是空字典、没有问题。"""
-    exempt_path = os.path.join(project_root, EXEMPT_RELATIVE_PATH)
-    exempt_reasons, problems = {}, []
-    try:
-        with open(exempt_path, encoding='utf-8', errors='replace') as exempt_file:
-            exempt_lines = exempt_file.read().splitlines()
-    except FileNotFoundError:
-        return exempt_reasons, problems
-    for line_number, raw_line in enumerate(exempt_lines, start=1):
-        stripped_line = raw_line.strip()
-        if not stripped_line or stripped_line.startswith('#'):
-            continue
-        location = f'{EXEMPT_RELATIVE_PATH}:{line_number}'
-        if '#' not in stripped_line:
-            problems.append(f'{location} 没写理由：{stripped_line}')
-            continue
-        path_part, reason = stripped_line.split('#', 1)
-        link_path, reason = path_part.strip(), reason.strip()
+    def link_path_of(written_path):
+        link_path = written_path
         while link_path.startswith('./'):
             link_path = link_path[2:]
         link_path = link_path.rstrip('/')
         path_components = link_path.split('/')
         if not link_path or link_path.startswith('/') or '..' in path_components or '.' in path_components or '' in path_components:
-            problems.append(f'{location} 路径不是相对项目根的：「{path_part.strip()}」')
-            continue
-        if len(reason) < MINIMUM_REASON_CHARACTERS:
-            problems.append(f'{location} 理由不到 {MINIMUM_REASON_CHARACTERS} 个字：{link_path}  # {reason}')
-            continue
-        if link_path in exempt_reasons:
-            problems.append(f'{location} 重复登记：{link_path}')
-            continue
-        exempt_reasons[link_path] = reason
-    return exempt_reasons, problems
+            return None, f'路径不是相对项目根的：「{written_path}」'
+        return link_path, None
+    return REGISTRY_TABLE.reason_table(project_root, EXEMPT_RELATIVE_PATH, MINIMUM_REASON_CHARACTERS, link_path_of)
 
 
 def walk_soft_links(scanned_root):
