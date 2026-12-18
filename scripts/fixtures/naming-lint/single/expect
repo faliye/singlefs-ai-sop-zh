@@ -14,3 +14,5 @@ want=src/lib.rs:48  别名 M
 want=src/lib.rs:51  宏变量 x
 want=src/lib.rs:57  标签 'a
 want=src/lib.rs:62  函数 weight_for_side_a —— 「a」是单字母
+want=src/lib.rs:67  变量 a_1 —— 「a」是单字母
+want=src/lib.rs:67  变量 a_2 —— 「a」是单字母

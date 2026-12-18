@@ -59,21 +59,24 @@ if [[ $WANT_STAGED -eq 1 ]]; then
     "去掉 --staged 直接跑，或者到仓里再跑。"
   staged_scratch_directory="${TMPDIR:-/tmp}/gate-staged-$(printf '%s' "$source_repository_root" | git -C "$source_repository_root" hash-object --stdin | cut -c1-12)"   # shell-lint:bytes-ok 十六进制摘要只有 ASCII
   staged_tree="$staged_scratch_directory/tree"
-  if [[ -d "$staged_scratch_directory" ]]; then
+  # 同一个仓同一时刻只许一趟：拿 <临时目录>.lock 的 flock 当锁，拿不到就是另一趟在跑。判目录在不在、读 pid、再建目录分几步做的话，
+  # 两趟同时起会都判成「没人占着」，在同一棵临时树上一起跑，或者互相把对方的树删掉。锁随进程退出自动放开，被 kill -9 也不会卡住下一趟。
+  command -v flock >/dev/null 2>&1 || die "--staged 要用 flock 占住临时树，而 PATH 上没有 flock" "装 util-linux（带 flock），或者去掉 --staged 直接跑。"
+  staged_lock_file="$staged_scratch_directory.lock"
+  exec {staged_lock_descriptor}>"$staged_lock_file"
+  if ! flock -n "$staged_lock_descriptor"; then
     staged_other_pid="$(cat "$staged_scratch_directory/pid" 2>/dev/null || true)"
-    # pid 被别的进程复用时 kill -0 照样成功：再核它的命令行里真有 gate.sh，否则当残留。
-    staged_other_command_line=""
-    if [[ "$staged_other_pid" =~ ^[0-9]+$ ]] && kill -0 "$staged_other_pid" 2>/dev/null; then
-      staged_other_command_line="$(tr '\0' ' ' < "/proc/$staged_other_pid/cmdline" 2>/dev/null || true)"
-    fi
-    if [[ "$staged_other_command_line" == *gate.sh* ]]; then
-      die "另一趟 gate.sh --staged（进程 $staged_other_pid）正在这个仓上跑，临时树 $staged_tree 被它占着" \
-        "等它跑完再跑；它早就不在而目录还在的，清掉：git -C $source_repository_root worktree remove --force $staged_tree; rm -rf $staged_scratch_directory"
-    fi
+    die "另一趟 gate.sh --staged（进程 ${staged_other_pid:-不知道}）正在这个仓上跑，临时树 $staged_tree 被它占着" \
+      "等它跑完再跑；锁随它退出自动放开，不用手动清。"
+  fi
+  # 退出时删掉锁文件：删的时候锁还在这一趟手里，下一趟打开的是一份新文件。
+  trap 'rm -f "$staged_lock_file"' EXIT
+  # 拿到了锁，目录还在就是上一趟被打断留下的残留：清掉再建
+  if [[ -d "$staged_scratch_directory" ]]; then
     git -C "$source_repository_root" worktree remove --force "$staged_tree" >/dev/null 2>&1 || true
     rm -rf "${staged_scratch_directory:?}"
   fi
-  mkdir -p "$staged_scratch_directory" || die "建不出临时目录 $staged_scratch_directory" "看 TMPDIR 指的目录在不在、能不能写。"
+  mkdir "$staged_scratch_directory" || die "建不出临时目录 $staged_scratch_directory" "看 TMPDIR 指的目录在不在、能不能写。"
   printf '%s\n' "$$" > "$staged_scratch_directory/pid"
   # 调用方给了一棵树就判那一棵：外壳按它记账，里层再读一次暂存区的话，两次之间暂存区或 HEAD 被别的会话挪动，判的与记的就不是同一棵。
   staged_given_tree="${GATE_STAGED_TREE:-}"; unset GATE_STAGED_TREE
@@ -94,7 +97,7 @@ if [[ $WANT_STAGED -eq 1 ]]; then
   # 跑到一半被打断（Ctrl-C）或被杀时也要删掉临时 worktree：留下的会一直登记在仓里。两次跑不会出错。
   # git 那句要带 || true：被 INT / TERM 打断时这里先清一次、exit 又触发 EXIT 再清一次，再清的那一次 git 退非 0，
   # set -e 在 trap 里当场把脚本带走，下面那句「没跑完」打不出来、退出码也变了。
-  staged_cleanup() { git -C "$source_repository_root" worktree remove --force "$staged_tree" >/dev/null 2>&1 || true; rm -rf "${staged_scratch_directory:?}"; }
+  staged_cleanup() { git -C "$source_repository_root" worktree remove --force "$staged_tree" >/dev/null 2>&1 || true; rm -rf "${staged_scratch_directory:?}"; rm -f "$staged_lock_file"; }
   # 中途退出（die、set -e 打断的 cp / mkdir 这类）也要说出来：只剩那条命令自己的一句 stderr 时，
   # 外面看不出里层门禁根本没起。与非 --staged 那一支的 gate_exit_guard 同一条规矩。
   STAGED_INNER_FINISHED=0
@@ -141,8 +144,8 @@ if [[ $WANT_STAGED -eq 1 ]]; then
   ok "不进这一轮的：工作区里没暂存的 $(git -C "$source_repository_root" diff --name-only | wc -l) 个文件、未跟踪的 $(git -C "$source_repository_root" ls-files --others --exclude-standard | wc -l) 个文件"
   ok "diff 基准 $staged_diff_base（在源仓上算的，与不带 --staged 时相同）"
   # 退出码要在 if 里取：lib.sh 开着 set -e，写成「里层; staged_exit_code=$?」的话，里层一判红外层就在这一行退出，
-  # 下面的清理走不到，每次判红都在仓里留下一个临时 worktree。
-  if GATE_BASE="$staged_diff_base" GATE_STAGED_FROM="$source_repository_root" bash "$staged_gate" "$staged_tree" ${GATE_FORCE_OPTION[@]+"${GATE_FORCE_OPTION[@]}"}; then staged_exit_code=0; else staged_exit_code=$?; fi
+  # 下面的清理走不到，每次判红都在仓里留下一个临时 worktree。里层不带锁的描述符：它起的后台进程活得比这一趟久时，锁会一直被占着。
+  if GATE_BASE="$staged_diff_base" GATE_STAGED_FROM="$source_repository_root" bash "$staged_gate" "$staged_tree" ${GATE_FORCE_OPTION[@]+"${GATE_FORCE_OPTION[@]}"} {staged_lock_descriptor}>&-; then staged_exit_code=0; else staged_exit_code=$?; fi
   STAGED_INNER_FINISHED=1
   trap - INT TERM EXIT
   staged_cleanup
@@ -163,6 +166,8 @@ ROOT="${1:-$(project_root)}"
 [[ -d "$ROOT" ]] || die "找不到项目根：$ROOT" \
   "在项目根跑 bash .claude/scripts/gate.sh（包装自己会带上项目根，别再给一个）；" \
   "直接调共享脚本时才把项目根作为参数： bash <规范副本>/scripts/gate.sh <项目根>"
+# 先取成绝对路径：cd 进去之后各阶段还拿 $ROOT 当参数、拼路径，相对路径到那时就指歪了
+ROOT="$(cd "$ROOT" && pwd)"
 cd "$ROOT"
 # 判红时留下的临时目录按它记：只清、只列同一个项目根留下的
 GATE_PROJECT_ROOT_PHYSICAL="$(pwd -P)"
@@ -397,7 +402,7 @@ fi
 # ── 门禁自身（每条拒绝都要给出路）──────────────
 # 项目本地阶段（$PROJECT_GATE_DIRECTORY）也交给两个 lint：它们和共享阶段一样会拒绝提交者。
 LINT_EXTRA=(); [[ -d "$PROJECT_GATE_DIRECTORY" ]] && LINT_EXTRA=("$PROJECT_GATE_DIRECTORY")
-run_stage "门禁自检" bash "$SCRIPTS_DIRECTORY/gate-lint.sh" ${LINT_EXTRA[@]+"${LINT_EXTRA[@]}"}
+run_stage_may_skip "门禁自检" "本次无对象可判：要扫的目录里一个 .sh、.py 都没有" bash "$SCRIPTS_DIRECTORY/gate-lint.sh" ${LINT_EXTRA[@]+"${LINT_EXTRA[@]}"}
 # 每个脚本开头写明什么时候该调、什么时候不能调，开跑之前先判（rules/preflight-discipline.md）。
 run_stage_may_skip "准入与运行条件" "本次无对象可判：判的范围里一个脚本都没有" \
   python3 "$SCRIPTS_DIRECTORY/preflight-lint.py" "$ROOT"
@@ -408,7 +413,7 @@ fi
 # 每条拒绝有没有出路是一回事，检查本身红不红得起来是另一回事，后者靠样本证明。
 run_stage "门禁判别力" bash "$SCRIPTS_DIRECTORY/selftest.sh"
 # rules/command-safety.md 里做成检查的那几条（shell-lint.sh 的 S1 到 S10）。
-run_stage "shell 纪律" bash "$SCRIPTS_DIRECTORY/shell-lint.sh" ${LINT_EXTRA[@]+"${LINT_EXTRA[@]}"}
+run_stage_may_skip "shell 纪律" "本次无对象可判：要扫的目录里一个 .sh 都没有" bash "$SCRIPTS_DIRECTORY/shell-lint.sh" ${LINT_EXTRA[@]+"${LINT_EXTRA[@]}"}
 # 暂存区里的执行位：手工只暂存「这一轮的」时写死 100644，可执行位就丢在历史里，而工作区那份还是可执行的，
 # 在工作区上跑的门禁看不出。同一道也判射程里的空目录：git 存不下，提交与 --staged 的临时树里没有它。
 MODE_CHECKED_DIRECTORIES=("$SCRIPTS_DIRECTORY"); [[ -d "$PROJECT_GATE_DIRECTORY" ]] && MODE_CHECKED_DIRECTORIES+=("$PROJECT_GATE_DIRECTORY")
@@ -454,7 +459,7 @@ run_stage_may_skip "编号与简称" "本次无对象可判：$ROOT/.claude/kb �
   bash "$SCRIPTS_DIRECTORY/number-name-sync.sh" "$ROOT"
 
 # ── 文档铁律 ────────────────────────────────────
-run_stage "文档铁律" bash "$SCRIPTS_DIRECTORY/doc-lint.sh" "$ROOT"
+run_stage_may_skip "文档铁律" "本次无对象可判：项目里一份要查的 .md 都没有" bash "$SCRIPTS_DIRECTORY/doc-lint.sh" "$ROOT"
 # 本语言没有词表时，doc-lint 里那几条检查是没实现，不是通过：它自己报得出是哪几条，这里搬进末尾的未实现清单。
 # 取不到那份清单（它的准入与运行条件不满足、或者崩了）要判红：吞掉的话，未实现清单静默变短，汇总照样报全部通过。
 EXTRA_NOT_IMPLEMENTED=()
@@ -501,9 +506,34 @@ fi
 PROJECT_RULES_DIRECTORY=""
 [[ -d "$ROOT/.claude/rules" ]] && PROJECT_RULES_DIRECTORY="$ROOT/.claude/rules"
 [[ -z "$PROJECT_RULES_DIRECTORY" && -d "$ROOT/.claude/agents" ]] && PROJECT_RULES_DIRECTORY="$ROOT/.claude/agents"
-if [[ -n "$PROJECT_RULES_DIRECTORY" ]]; then
+# 项目自己的、照着执行的别的文件（几份 agent 共用的正文这类）登记在 .claude/rules-lint-files，一并扫；登记写坏了这一阶段记失败。
+registered_rules_lint_files=(); rules_lint_registration_problems=()
+if [[ -f "$ROOT/$RULES_LINT_FILES_REGISTRATION_FILE" ]]; then
+  while IFS= read -r registration_line || [[ -n "$registration_line" ]]; do
+    if [[ -z "${registration_line//[[:space:]]/}" || "${registration_line#"${registration_line%%[![:space:]]*}"}" == \#* ]]; then continue; fi
+    registered_words=(); read -r -a registered_words <<< "${registration_line%%#*}"
+    registration_reason="${registration_line#*#}"; registration_reason="${registration_reason//[[:space:]]/}"
+    if [[ "$registration_line" != *'#'* || ${#registration_reason} -lt $RULES_LINT_FILES_REASON_MINIMUM ]]; then
+      rules_lint_registration_problems+=("没写理由或理由不到 $RULES_LINT_FILES_REASON_MINIMUM 个字：$registration_line")
+    elif [[ ${#registered_words[@]} -ne 1 ]]; then
+      rules_lint_registration_problems+=("一行只写一个路径或通配：$registration_line")
+    elif [[ "${registered_words[0]}" == /* || "/${registered_words[0]}/" == */../* ]]; then
+      rules_lint_registration_problems+=("路径要相对项目根、不带 ..：$registration_line")
+    else
+      registered_rules_lint_files+=("${registered_words[0]}")
+    fi
+  done < "$ROOT/$RULES_LINT_FILES_REGISTRATION_FILE"
+fi
+if [[ ${#rules_lint_registration_problems[@]} -gt 0 ]]; then
+  head1 "规则纪律（项目本地）"
+  bad "$RULES_LINT_FILES_REGISTRATION_FILE 有 ${#rules_lint_registration_problems[@]} 行写坏了，这一阶段没跑"
+  printf '        %s\n' "${rules_lint_registration_problems[@]}"
+  howto "一行写一条： <相对项目根的路径或通配>  # 为什么它也是照着执行的（至少 $RULES_LINT_FILES_REASON_MINIMUM 个字）；" \
+        "写法见 rules/rules-discipline.md「门禁管哪一半」。"
+  record "规则纪律（项目本地）" FAIL
+elif [[ -n "$PROJECT_RULES_DIRECTORY" ]]; then
   run_rules_lint "规则纪律（项目本地）" "$PROJECT_RULES_DIRECTORY" CLAUDE.md \
-    ".claude/agents/*.md" ".claude/agent-common.md" ".claude/main-agent.md" ".claude/skills/*/SKILL.md"
+    ".claude/agents/*.md" ".claude/skills/*/SKILL.md" ${registered_rules_lint_files[@]+"${registered_rules_lint_files[@]}"}
 fi
 
 # ── 命名纪律 ───────────────────────────────────
@@ -587,7 +617,7 @@ fi
 # 少一列、键或说明为空、与共享键或前面的行重名都判红。没有这份文件就只有共享键。
 NOT_IMPLEMENTED_SHARED_KEYS=("最终判据" "命名纪律（shell）")
 declare -A NOT_IMPLEMENTED_SHARED_WHAT=(
-  ["最终判据"]="准入标准：起什么环境、跑什么负载、注入什么故障由项目定，接在项目登记的门禁目录里（默认 .claude/gate.d/；rules/show-me-test.md「最终判据由项目定」）"
+  ["最终判据"]="准入标准：起什么环境、跑什么负载、注入什么故障由项目定，接在项目登记的门禁目录里（默认 .claude/gate.d/；写法见 skills/gate/SKILL.md 的 gate-covers 那一段）"
   ["命名纪律（shell）"]="只查 .rs 里声明的名字；.rs 以外的代码与文档里的名字、缩写、代称还没做成检查（rules/code-discipline.md）"
 )
 NOT_IMPLEMENTED_KEYS=()

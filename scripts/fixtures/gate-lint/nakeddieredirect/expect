@@ -1,0 +1,4 @@
+exit=1
+want=evil.sh:3  拒绝但没有出路（die 只带了一句话）
+want=evil.sh:4  拒绝但没有出路（die 只带了一句话）
+want=evil.sh:5  拒绝但没有出路（die 只带了一句话）

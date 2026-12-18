@@ -30,7 +30,7 @@ bash .claude/scripts/gate.sh --staged # 只拿 HEAD + 暂存区跑：几个会�
 | 门禁判别力 | 样本判出来跟预期不一样：**门禁自己坏了**，先修它，别的先放着 | |
 | shell 纪律 | 脚本里有 `shell-lint.sh` 的 S1 到 S10 禁的写法 | `rules/command-safety.md` |
 | 脚本执行位 | 暂存区里有 `.sh` 或 `githooks/` 下的钩子不是 `100755`，或者暂存区里的模式与工作区的执行位不一致：用 `git update-index --chmod=+x <路径>`（或 `-x`）改。射程里有空目录也判红：要留的放一个 `.keep` 再 `git add` | |
-| 本地阶段判别力 | `.claude/gate.d/` 下有阶段的用例判错：目录形态的阶段看 `<阶段名>/<用例名>.case.sh` 文件头的 `# expect-exit:` 与 `# expect-want:`，扁平形态的看 `fixtures/<阶段>/` 下 `expect` 里的 `exit=` 与 `want=`；退出码不对，或者输出里找不到期望的那一句。先判是阶段坏了还是样本写错了，再修那一边；没配样本的阶段记「本次未跑」 | |
+| 本地阶段判别力 | `.claude/gate.d/` 下有阶段的用例判错：目录形态的阶段看 `<阶段名>/<用例名>.case.sh` 文件头的 `# expect-exit:` 与 `# expect-want:`，扁平形态的看 `fixtures/<阶段>/` 下 `expect` 里的 `exit=` 与 `want=`；退出码不对，或者输出里找不到期望的那一句。先判是阶段坏了还是样本写错了，再修那一边；没配样本的阶段、只配了期望退 0 的用例的阶段记「本次未跑」；期望非 0 而没写 `want=` / `# expect-want:` 的用例判错 | |
 | 链接指向 | 文档里的相对链接指到不存在的路径（相对路径按链接所在文件的目录算），或者「第 <数字> 节」超出了目标文档的 `##` 节数、目标读不出来。「第 <数字> 节」改成指小节标题。原样保存的证据目录登记进 `.claude/doc-lint-exclude` | |
 | 历史条目编号 | 这一次新增的历史条目在同一个「`##` 节 + 日期 + 点名词」下撞了「（其 <序号>）」的号。改成下一个没被占的号，不改别人已提交的那条 | `rules/kb-discipline.md` 第 8 条「正文只写现状，历史放文末的「历史版本」」 |
 | 工具层的闸 | `.claude/hooks/` 或副本 `scripts/claude-hooks/` 里有钩子没在 `.claude/settings.json` 注册、带 `--selftest` 的自证没过、`hook-events` 里的事件没挂全，写了工具名的没挂在认得它的 matcher 上，经合并入口分派的子判据与入口两头的 `# hook-dispatched-by:` / `# hook-dispatches:` 对不上，或者 `.claude/session-checks/` 下的检查项文件头、执行位、`--selftest` 不合规。照钩子文件头的写法注册 | `rules/sop-first.md`「加门禁或钩子之前，先找已有的」 |
@@ -44,7 +44,7 @@ bash .claude/scripts/gate.sh --staged # 只拿 HEAD + 暂存区跑：几个会�
 | 编号与简称 | 源码注释、脚本、记录里引的「编号（简称）」与 kb 登记位的简称对不上。照登记位（各正文首行 `## D<序号> 简称 —— 状态`）抄简称 | `rules/kb-discipline.md` 第 5 条「编号只能做索引，不能做称呼」 |
 | 文档铁律 | 正文里混了历史陈述，kb 里引用编号没带简称，或者 CLAUDE.md 没把规则一条条 @ 进来 | `rules/design-doc-discipline.md` 第 1 条、`rules/kb-discipline.md` 第 5 条、`rules/writing-discipline.md` |
 | 文档铁律的未实现清单 | `doc-lint.sh --not-impl` 跑失败了，汇总末尾的未实现清单会少掉它那几条。单跑 `bash .claude/singlefs-ai-sop/scripts/doc-lint.sh --not-impl` 看原因（退 78 是它的准入与运行条件不满足） | |
-| 规则纪律（项目本地） | 项目的 `.claude/rules/`（没有这个目录时是 `.claude/agents/`）、项目 `CLAUDE.md`、agent 定义或 skill 正文不合规。还没回扫的文件逐个登记进 `.claude/rules-lint-exclude` | `rules/rules-discipline.md` |
+| 规则纪律（项目本地） | 项目的 `.claude/rules/`（没有这个目录时是 `.claude/agents/`）、项目 `CLAUDE.md`、agent 定义、skill 正文或 `.claude/rules-lint-files` 登记的文件不合规。还没回扫的文件逐个登记进 `.claude/rules-lint-exclude` | `rules/rules-discipline.md` |
 | 命名纪律 | `.rs` 里我们声明的名字用了单字母或常见缩写，或者 `.claude/abbreviations`、`.claude/naming-lint-exclude` 写得不合规 | `rules/code-discipline.md` |
 | Show me test | 改了 `crates/*/src` 或 `crates/*/build.rs` 却没带测试。**这条不许绕** | `rules/show-me-test.md` |
 | 构建与单测 | 真的坏了，或者 cargo 没装。clippy 按 `-D warnings` 判，另外封闭集合的枚举上不许写 `_ =>` | |
@@ -68,7 +68,7 @@ bash .claude/scripts/gate.sh --staged # 只拿 HEAD + 暂存区跑：几个会�
 `gate.sh` 每次都会列出共享门禁**没实现**的验证手段：最终判据、shell 脚本的命名纪律，以及项目自己登记在项目根 `.claude/gate-not-implemented.tsv` 里的那几项。
 最终判据与项目登记的那几项只能由项目在 `.claude/gate.d/` 里接：接上的阶段在头部写 `# gate-covers: <那一项>`，这一轮跑了且通过，那一项才换到「由项目本地阶段覆盖」下面。
 
-**判读结果时带上这份清单**：门禁全绿只说明「文档合规 + 有测试 + 单元测试过」，外加「由项目本地阶段覆盖」那一栏里各阶段各自验到的范围。
+**判读结果时带上这份清单**：门禁全绿只说明文档合规、带了测试、单元测试过了，外加「由项目本地阶段覆盖」那一栏里各阶段各自验到的范围。
 
 - 项目登记的手段没有阶段覆盖时，不说「那一样验证过了」。
 - 有阶段覆盖，也只说到那个阶段自己验到的范围为止（登记表里「覆盖之后仍要提醒的话」那一列，`gate.sh` 在收尾照打）。
@@ -86,7 +86,7 @@ bash .claude/scripts/gate.sh --staged # 只拿 HEAD + 暂存区跑：几个会�
 
 ## 改了检查之后
 
-改了 `scripts/` 里的检查，照 `rules/sop-first.md`「推论」造一个该被拦的输入、确认它真的会红，再跑 `bash .claude/singlefs-ai-sop/scripts/selftest.sh`。
+改了 `scripts/` 里的检查，造一个该被拦的输入、确认它真的会红，再跑 `bash .claude/singlefs-ai-sop/scripts/selftest.sh`。
 
 - 样本另建一个目录，不往真的 kb 文件尾巴上 `>>`。
 - 新加的检查配新样本，`want=` 写这条检查自己的消息，不写几条检查共用的片段。

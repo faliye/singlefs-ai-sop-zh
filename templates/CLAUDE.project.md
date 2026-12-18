@@ -20,7 +20,7 @@
 **被测对象特有的规则**（它自己的设计纪律、验证手段那一类）放 `.claude/rules/`，
 在这里一起 `@` 引用。别往共享 SOP 上放，那边只放协作规范。
 
-（上面那些 `@.claude/singlefs-ai-sop/...` 是 [singlefs-ai-sop](.claude/singlefs-ai-sop/README.md) 发下来的共享规则。
+（`@.claude/singlefs-ai-sop/...` 这几行是 [singlefs-ai-sop](.claude/singlefs-ai-sop/README.md) 发下来的共享规则。
 要改就去改上游并抬 `VERSION`，不许在项目里就地改。）
 
 ## 项目本地事实
@@ -33,7 +33,7 @@
 | `.claude/kb/prior-art.md` | 他家方案调研，含来源与口径 |
 | `.claude/kb/pitfalls.md` | 避坑清单，每做设计决定回来对一遍 |
 | `.claude/kb/checks-owed.md` | 欠账表：知道要拦什么但还拦不了的检查，含前置 |
-| `records/` | 建设过程 |
+| `records/` | 建设过程。根下新建它要先登记 `.claude/root-entries`（`.claude/singlefs-ai-sop/rules/command-safety.md`「项目根下不新建文件与目录」） |
 
 ## 门禁
 
@@ -45,7 +45,7 @@ bash .claude/scripts/gate.sh          # 准入门禁，提交前必跑
 bash .claude/scripts/check.sh         # 快速反馈（格式/lint/构建/单元测试）
 bash .claude/scripts/doc-lint.sh      # 文档铁律检查
 bash .claude/scripts/gate-lint.sh     # 门禁自身：每条拒绝是否都给了下一步
-bash .claude/scripts/shell-lint.sh    # shell 纪律：pkill -f / pgrep -f、子 shell 赋值往外带值、git 撤销命令、无守卫的 rm -rf、不带参数的 wait、pipefail 下以 grep -q 收尾的管道
+bash .claude/scripts/shell-lint.sh    # shell 纪律：.claude/singlefs-ai-sop/rules/command-safety.md 里写明由 shell-lint 判的 S1 到 S10
 bash .claude/scripts/naming-lint.sh   # 命名纪律：.rs 里的单字母名与常见缩写
 bash .claude/scripts/env.sh           # 环境自检
 ```

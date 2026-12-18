@@ -24,11 +24,18 @@ unset $(git rev-parse --local-env-vars)
 
 PACKAGE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 repositories_parent="${1:-$(dirname "$PACKAGE_ROOT")}"
+[[ -d "$repositories_parent" ]] || die "找不到各语言仓所在的目录：$repositories_parent" \
+  "给各语言仓所在的目录（绝对路径，或相对当前目录），或者不带参数跑（默认是本仓的上一层）。"
+# 先取成绝对路径：各仓的门禁要 cd 进仓里跑，相对路径到那里就指歪了
+repositories_parent="$(cd "$repositories_parent" && pwd)"
 
 family="$(package_i18n_value family)"; this_language="$(package_i18n_value this)"
 read -r -a languages <<< "$(package_i18n_value languages)"
 [[ -n "$family" && ${#languages[@]} -gt 0 ]] || die "读不出 $PACKAGE_ROOT/I18N 里的 family 或 languages" \
   "I18N 要有 family=<仓名前缀> 与 languages=<语言…> 两行，写法见 i18n-sync.sh"
+# 本仓最后推、推的是验过的那个提交：this= 不在 languages= 里的话，本仓既没验也没记 HEAD，要等别的仓都推完才在这里断掉
+[[ -n "$this_language" && " ${languages[*]} " == *" $this_language "* ]] || die "I18N 的 this=${this_language:-（空）} 不在 languages=（${languages[*]}）里，一个仓都没推" \
+  "改 $PACKAGE_ROOT/I18N：this= 写本仓的语言，languages= 里要有它；各语言仓的 I18N 由参照仓的 i18n-sync.sh --update 统一写"
 
 repository_of() { # 本仓就用本仓自己的路径，不要求它也在兄弟目录里
   if [[ "$1" == "$this_language" ]]; then printf '%s' "$PACKAGE_ROOT"

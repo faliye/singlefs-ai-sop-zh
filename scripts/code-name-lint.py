@@ -11,10 +11,12 @@
     code-name-lint.py --selftest         # 自证：内嵌红绿样本逐个判；再逐个打开弄坏开关另起子进程跑自证，每一个都必须红在开关表点名的样本上
 
 判据（rules/writing-discipline.md「不写缩写，不用代号指东西」）：新加的一行里独立成词的这两种形态 ⇒ 红：
-  ① 数字接一个小写字母，可以再接几段 `-<小写字母或数字>`：`5a`、`10g`、`5g-rs`；科学计数（`1e-9`、`3e5`）不算；
+  ① 数字接一个小写字母，可以再接几段 `-<字母或数字>`：`5a`、`10g`、`5g-rs`、`5a-RS`；科学计数（`1e-9`、`3e5`）不算；
   ② 两个大写字母接两位数字：`SC02`、`PF13`。
-  「独立成词」只看前后是不是 ASCII 字母、数字、`_./-#@%$+`：`第10b批` 里的 `10b` 算，`v1.5a`、`sha256`、`#5a` 不算。
-不判：围栏（```）里的行、反引号里的、HTML 注释里的（`<!-- doc-lint:not-numbers … -->` 这类声明）、Markdown 链接的目标与网址；
+  「独立成词」只看前后是不是 ASCII 字母、数字、`_./-#@%$+`：`第10b批` 里的 `10b` 算，`v1.5a`、`sha256`、`#5a` 不算；
+  后面的 `.` 再接字母数字才算连着（`5a.md` 不算），句末的 `5a.` 算。
+不判：围栏里的行（``` 与 ~~~ 各配各的，收尾的那一行要同一种符号、不比开头短）、反引号里的、
+  HTML 注释里的（`<!-- doc-lint:not-numbers … -->` 这类声明，跨行的也算）、Markdown 链接的目标与网址；
   指编号步骤的（「第 1b 步」「第 2a 条」「step 1b」「手順 1b」），那是有序清单里那一步自己的编号；
   这一份 .md 自己用 `<!-- doc-lint:not-numbers … -->` 声明过的标号，在这一份里不判（别的文件照判）；项目根 `.claude/doc-lint-exclude` 登记的冻结证据；装进项目的本包副本。
 登记：项目根 `.claude/code-names` 一行一条 `<正则>  # 理由`，代号整个匹配上某条正则就不判（项目自己的变异名、实验号这类编号体系）；
@@ -26,11 +28,12 @@
      kb 文件指 `.claude/kb-directories` 登记的目录（没登记就是 `.claude/kb/`）与仓根 `kb/` 下的 .md。
 
 够不着的（不判，不等于通过）：不带「现状」这类词的带日期现状句；名词串；代码注释与 .md 以外的文本；基准里已经有的行（只判新加的，存量不回扫）；
+  读不出的 .md（不是 UTF-8 这类，逐个照「只跑了一部分」报给 gate.sh）；
   别的形态的代号（三个以上字母接数字、带连字符的会话名这类）；写成全称但读的人照样不知道指什么的称呼。
 
-CODE_NAME_LINT_BREAK=<开关名> 打开一个弄坏开关（自证专用，门禁里不许设），开关表见 BREAK_SWITCHES。
+CODE_NAME_LINT_BREAK=<开关名> 打开一个弄坏开关（自证专用），开关表见 BREAK_SWITCHES；值不在表里、或 --check 时设着，都拒绝退 2。
 
-退出码：0 通过；1 有红（或自证失败、或判不了）；2 参数问题；77 不在 git 仓里，或这一次没有新加的 .md 行。
+退出码：0 通过；1 有红（或自证失败、或判不了）；2 参数问题（仓库根不在、弄坏开关设错）；77 不在 git 仓里，或这一次没有新加的 .md 行。
 """
 from __future__ import annotations
 
@@ -69,10 +72,12 @@ BREAK_SWITCHES = {
 }
 
 TOKEN_BOUNDARY_CHARACTERS = r"A-Za-z0-9_./\-#@%$+"
+# 后面的边界不收 `.`：句末的句点不算连着，`.` 再接字母数字（`5a.md`、`5a.1`）才算
+FOLLOWING_BOUNDARY = r"(?![A-Za-z0-9_/\-#@%$+]|\.[A-Za-z0-9_])"
 LOWERCASE_SUFFIX_CODE_NAME = re.compile(
-    rf"(?<![{TOKEN_BOUNDARY_CHARACTERS}])[0-9]+[a-z](?:-[a-z0-9]+)*(?![{TOKEN_BOUNDARY_CHARACTERS}])")
+    rf"(?<![{TOKEN_BOUNDARY_CHARACTERS}])[0-9]+[a-z](?:-[A-Za-z0-9]+)*{FOLLOWING_BOUNDARY}")
 UPPERCASE_PREFIX_CODE_NAME = re.compile(
-    rf"(?<![{TOKEN_BOUNDARY_CHARACTERS}])[A-Z]{{2}}[0-9]{{2}}(?![{TOKEN_BOUNDARY_CHARACTERS}])")
+    rf"(?<![{TOKEN_BOUNDARY_CHARACTERS}])[A-Z]{{2}}[0-9]{{2}}{FOLLOWING_BOUNDARY}")
 SCIENTIFIC_NOTATION = re.compile(r"[0-9]+e-?[0-9]+")
 BACKTICK_SPAN = re.compile(r"`[^`]*`")
 MARKDOWN_LINK_TARGET = re.compile(r"\]\([^)]*\)")
@@ -81,7 +86,9 @@ HTML_COMMENT = re.compile(r"<!--.*?-->")
 FILE_DECLARED_TERMS = re.compile(r"<!--\s*doc-lint:not-numbers([^>]*?)-->")
 STEP_NUMBER_REFERENCE = re.compile(
     r"第\s*[0-9]+[a-z]\s*(?:步|条|节|项)|\b[Ss]teps?\s+[0-9]+[a-z]\b|(?:手順|ステップ)\s*[0-9]+[a-z]")
-FENCE_LINE = re.compile(r"^\s*(```|~~~)")
+FENCE_LINE = re.compile(r"^\s*(`{3,}|~{3,})")
+HTML_COMMENT_OPEN = "<!--"
+HTML_COMMENT_CLOSE = "-->"
 ARROW_CONNECTIVE = "⇒"
 DATED_STATUS_SENTENCE = re.compile(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}[^。；\n]{0,4}(?:现状|目前状态|当前状态)\s*[：:]")
 KB_DIRECTORIES_RELATIVE_PATH = os.path.join(".claude", "kb-directories")
@@ -125,6 +132,10 @@ class CodeNameHit:
 
 def break_switch() -> str:
     return os.environ.get(BREAK_ENVIRONMENT_VARIABLE, "")
+
+
+def break_switch_refusal(running_selftest: bool) -> int:
+    return BREAK_SWITCH_SELFTEST.refuse_misused_break_switch(BREAK_ENVIRONMENT_VARIABLE, BREAK_SWITCHES, running_selftest)
 
 
 def read_registry(project_root: str) -> tuple:
@@ -201,17 +212,48 @@ def prose_hits_in_line(relative_path: str, line_number: int, line_text: str, kb_
     return hits
 
 
+def without_html_comments(line_text: str, inside_comment: bool) -> tuple:
+    """挖掉这一行里 HTML 注释的部分（跨行的从上一行接着挖）→ (挖完的行, 行尾还在注释里没有)。
+    找 <!-- 与 --> 时反引号里的不算：`<!--` 是举例，不开注释。"""
+    searched_text = BACKTICK_SPAN.sub(lambda span: " " * len(span.group()), line_text)
+    kept_pieces, position = [], 0
+    while position <= len(line_text):
+        if inside_comment:
+            close_at = searched_text.find(HTML_COMMENT_CLOSE, position)
+            if close_at < 0:
+                return "".join(kept_pieces), True
+            kept_pieces.append(" ")
+            position, inside_comment = close_at + len(HTML_COMMENT_CLOSE), False
+            continue
+        open_at = searched_text.find(HTML_COMMENT_OPEN, position)
+        if open_at < 0:
+            kept_pieces.append(line_text[position:])
+            break
+        kept_pieces.append(line_text[position:open_at])
+        position, inside_comment = open_at + len(HTML_COMMENT_OPEN), True
+    return "".join(kept_pieces), inside_comment
+
+
 def judge_lines(relative_path: str, all_lines: list, added_line_numbers: set, registered_patterns: list,
                 kb_path_prefixes: tuple = DEFAULT_KB_PREFIXES) -> list:
     hits = []
     declared_terms = terms_declared_in_file(all_lines)
-    inside_fence = False
+    open_fence = None  # 开头那一行的符号串（``` 或 ~~~，可以更长）；None 是不在围栏里
+    inside_html_comment = False
     for line_number, line_text in enumerate(all_lines, start=1):
-        if FENCE_LINE.match(line_text):
-            inside_fence = not inside_fence
+        fence_match = FENCE_LINE.match(line_text)
+        if fence_match and not inside_html_comment:
+            fence = fence_match.group(1)
+            if open_fence is None:
+                open_fence = fence
+                continue
+            if fence[0] == open_fence[0] and len(fence) >= len(open_fence) and not line_text[fence_match.end():].strip():
+                open_fence = None
+                continue
+        if open_fence is not None and break_switch() != "fences-read":
             continue
-        if inside_fence and break_switch() != "fences-read":
-            continue
+        if break_switch() != "html-comments-read":
+            line_text, inside_html_comment = without_html_comments(line_text, inside_html_comment)
         if line_number not in added_line_numbers:
             continue
         for code_name in dict.fromkeys(code_names_in_line(line_text, registered_patterns)):
@@ -252,8 +294,10 @@ def check(project_root: str) -> int:
             continue
         try:
             all_lines = pathlib.Path(project_root, relative_path).read_text(encoding="utf-8").splitlines()
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError) as read_error:
             skipped_paths.append(relative_path + "（读不出）")
+            reason = "不是 UTF-8" if isinstance(read_error, UnicodeDecodeError) else read_error.strerror
+            SOURCE_FILES.report_not_run(f"代号：{relative_path} 读不出（{reason}），里面新加的行没判；转成 UTF-8 或修好权限再跑")
             continue
         judged_file_count += 1
         judged_line_count += len(added_line_numbers)
@@ -310,6 +354,12 @@ SELFTEST_CASES = (
     ("kb 里带日期的现状句", "2026-01-05 现状：门禁有 21 个阶段。\n", None, 1, ".claude/kb/gates.md"),
     ("kb 里带日期的事件句放行", "2026-01-05 改成按周合批。\n", None, 0, ".claude/kb/gates.md"),
     ("kb 以外带日期的现状句不判", "2026-01-05 现状：门禁有 21 个阶段。\n", None, 0, "records/notes.md"),
+    ("连字符后接大写的代号", "合进 5a-RS 那一份。\n", None, 1),
+    ("句末句点前的代号", "先做完 5a.\n", None, 1),
+    ("文件名里的代号不算", "照 notes.5a.md 与 5a.md 写。\n", None, 0),
+    ("~~~ 围栏里的 ``` 不收围栏", "~~~\n```\n~~~\n这一行的 8k 批。\n", {4}, 1),
+    ("跨行 HTML 注释里的放行", "<!--\n5a 那一批还没核\n-->\n注释之后的 7c 照判。\n", None, 1),
+    ("反引号里的 <!-- 不开注释", "写法是 `<!--`，\n这一行的 7c 照判。\n", None, 1),
 )
 
 
@@ -336,13 +386,14 @@ def selftest() -> int:
 
 
 def main(arguments: list) -> int:
+    if break_switch_refusal(arguments == ["--selftest"]):
+        return 2
     if arguments == ["--selftest"]:
         return selftest()
-    if not arguments or arguments[0] != "--check" or len(arguments) > 2:
-        print("  ✗ 用法：code-name-lint.py --check [仓库根]，或 code-name-lint.py --selftest")
-        print("     → 怎么办：门禁里跑 --check，改了这份脚本先跑 --selftest。")
+    repository_root = SOURCE_FILES.repository_root_for_check(arguments, "code-name-lint.py")
+    if repository_root is None:
         return 2
-    project_root = str((pathlib.Path(arguments[1]) if len(arguments) == 2 else SOURCE_FILES.default_root()).resolve())
+    project_root = str(repository_root)
     try:
         return check(project_root)
     except CannotJudge as error:

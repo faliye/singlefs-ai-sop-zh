@@ -4,14 +4,19 @@
 # 规则文件只写怎么做，不写历史与原因（rules/rules-discipline.md）。
 #
 # 扫 rules/*.md（本包的，或 RULES_LINT_DIR 给的目录）与 RULES_LINT_FILES 点名的文件，判七条，任一条成立判红：
-#   记录小节、论证小节：看标题剥掉编号之后的字面。
-#   带日期的行：「」与反引号里的日期不算（引的小节名自带日期是引用，起算日、路径里的日期是参数）。
+#   记录小节：标题剥掉编号与末尾的括注之后，整个就是一个记录名（「历史版本」「版本历史」「变更记录」这类，词表在 history_heading）。
+#   论证小节：标题以「为什么」「怎么来的」起头，或以「理由」「原因」「由来」「来历」起头、后面紧跟标点或空白（「原因不明时先停下」是指令，不算）。
+#   带日期的行：「」与反引号里的日期不算（引的小节名自带日期是引用，起算日、路径里的日期是参数）；日期两边不能再接数字、月份要在 01 到 12（「2000-2500 行」不是日期）。
 #   解释性段落、解释性半句、词法说明：词表在 PARAGRAPH_LABELS 到 LEXICAL_EXPLANATIONS 那几个常量。
-#   没带劝阻句的历史链接：链到 records/ 或 CHANGELOG.md 而同一行没有劝阻句；读的人默认跟着链接走，跟过去就把分出去的历史又装回上下文。反引号里的路径不判。
+#   没带劝阻句的历史链接：指向 records/、CHANGELOG.md 或 kb 里的历史材料而同一行没有劝阻句；读的人默认跟着链接走，跟过去就把分出去的历史又装回上下文。
+#     kb 里的材料只认历史那几份：kb/ 下路径里带 history、历史、履歴的（变更史文件、历史版本的锚点）；指 kb 里现状条目的（欠账表、决策正文）不是历史。
+#     认两种指法：markdown 链接的目标；「见」「依据」「来历」「历史」「详见」「参见」「参看」后面（隔着冒号、空白、反引号、「）紧跟的路径，反引号里的与裸写的都算。
+#     只是提到这几个名字、不是让人去读的（「历史只进 `CHANGELOG.md`」）不判。指引词只有中文的，英文、日文只判 markdown 链接（--not-impl 报出来）。
 #   使用者的东西（只判本包自己的规则，rules/rules-discipline.md 第 8 条）：使用它的项目的名字（包族名去掉 `-ai-sop` 剩下的那一段，后面不跟 `-ai-sop`）、
-#     门禁目录里带序号的具体文件名（`gate.d/<数字>-`）。项目自己的 `.claude/rules/` 不判这一条；RULES_LINT_SHARED=1 只给门禁自证用，强制照本包的规则判。
+#     门禁目录里带序号的具体文件名（`gate.d/<数字>-`）。围栏里的行也判（例子里写了使用者的名字一样是写了）。
+#     项目自己的 `.claude/rules/` 不判这一条；RULES_LINT_SHARED=1 只给门禁自证用，强制照本包的规则判。
 #     认不出的：使用者的决策号、实验号、别的路径，靠 review。
-# 围栏里的行不判；表格行不判解释性段落、解释性半句与词法说明。认不出的（不在标点之后的因果、表格里的解释、不以那几个词起头的论证标题）靠 review。
+# 围栏里的行除使用者的东西之外不判；表格行不判解释性段落、解释性半句与词法说明。认不出的（不在标点之后的因果、表格里的解释、不以那几个词起头的论证标题）靠 review。
 #
 # 语言按本包 I18N 的 this= 取，词表在 WORDS_BY_LANGUAGE。英文、日文判记录小节、论证小节、带日期的行与没带劝阻句的历史链接，解释性段落与半句只认「标签词加冒号」；
 # 连词起头、标点后的连词与词法说明认的是汉语句式，照翻误判比真违规多，由 --not-impl 报未实现，不假装通过。
@@ -38,7 +43,7 @@ RULES_LANGUAGE_FORCED=0
 if [[ -n "${RULES_LINT_LANG:-}" ]]; then RULES_LANGUAGE="$RULES_LINT_LANG"; RULES_LANGUAGE_FORCED=1; fi
 case "$RULES_LANGUAGE" in
   zh)    RULES_NOT_IMPLEMENTED="" ;;
-  en|ja) RULES_NOT_IMPLEMENTED="规则纪律（$RULES_LANGUAGE）：解释性段落与半句只认「标签词加冒号」这一种；以连词起头的、标点后的连词与词法说明只有中文词表，本语言未实现" ;;
+  en|ja) RULES_NOT_IMPLEMENTED="规则纪律（$RULES_LANGUAGE）：解释性段落与半句只认「标签词加冒号」这一种；以连词起头的、标点后的连词与词法说明只有中文词表，本语言未实现；不是链接的历史指向（「见 \`CHANGELOG.md\`」这类）只认中文的指引词，本语言只判 markdown 链接" ;;
   *)     RULES_NOT_IMPLEMENTED="规则纪律（$RULES_LANGUAGE）：本语言没有词表，这一项未实现" ;;
 esac
 if [[ "${1:-}" == --not-impl ]]; then
@@ -114,18 +119,19 @@ for path in unused_exclusions:
 LANGUAGE = os.environ["RULES_LINT_LANGUAGE"]
 WORDS_BY_LANGUAGE = {
     "zh": {
-        "history_headings": ["历史版本", "变更史", "历史记录", "历史"],
-        "argument_heading": re.compile(r"为什么|理由|由来|怎么来的|原因"),
+        "history_heading": re.compile(r"(?:版本|修订|修改|改动|变更|更新)?(?:历史(?:版本|记录)?|变更史|变更记录|修订记录|更新记录|改动记录)"),
+        "argument_heading": re.compile(r"为什么|怎么来的|(?:理由|由来|原因|来历)(?=$|[\s：:（(，,、与和及])"),
         "argument_words": "「为什么」「理由」「由来」「怎么来的」「原因」",
         "quoted": re.compile(r"「[^「」]*」"),
         "discouragement": re.compile(r"别读|不要读"),
         "discouragement_example": "「除非要查来历，别读它。」——劝阻句写成「别读」或「不要读」",
         "prose_checks": True,
         "label_explanation": None,
+        "history_pointer_words": "见|依据|来历|历史|详见|参见|参看",
     },
     "en": {
-        "history_headings": ["revision history", "change history", "version history", "changelog", "history"],
-        "argument_heading": re.compile(r"(?:why|rationale|reasons?|origins?|how (?:it|this) came about|causes?)\b", re.IGNORECASE),
+        "history_heading": re.compile(r"(?:(?:revision|change|version|update)\s+)?history|change\s*log", re.IGNORECASE),
+        "argument_heading": re.compile(r"(?:why|how (?:it|this) came about)\b|(?:rationale|reasons?|origins?|causes?)(?=$|\s*[:(,]|\s+(?:and|&)\b)", re.IGNORECASE),
         "argument_words": "「Why」「Rationale」「Reason」「Origin」「How it came about」「Cause」",
         "quoted": re.compile(r'「[^「」]*」|"[^"]*"|“[^”]*”'),
         "discouragement": re.compile(r"\bdo not read\b", re.IGNORECASE),
@@ -136,8 +142,8 @@ WORDS_BY_LANGUAGE = {
         "label_words": "「Observed:」「Measured:」「Basis:」「Why:」",
     },
     "ja": {
-        "history_headings": ["改訂履歴", "変更履歴", "履歴記録", "変更史", "履歴"],
-        "argument_heading": re.compile(r"なぜ|理由|由来|経緯|成り立ち|原因"),
+        "history_heading": re.compile(r"(?:改訂|変更|版|更新)?(?:履歴(?:記録)?|変更史)"),
+        "argument_heading": re.compile(r"なぜ|(?:理由|由来|経緯|成り立ち|原因)(?=$|[\s：:（(、とや])"),
         "argument_words": "「なぜ」「理由」「由来」「経緯」「成り立ち」「原因」",
         "quoted": re.compile(r"「[^「」]*」"),
         "discouragement": re.compile(r"読むな"),
@@ -148,13 +154,17 @@ WORDS_BY_LANGUAGE = {
     },
 }
 WORDS = WORDS_BY_LANGUAGE[LANGUAGE]
-HISTORY_HEADINGS = WORDS["history_headings"]
+HISTORY_HEADING = WORDS["history_heading"]
 ARGUMENT_HEADING = WORDS["argument_heading"]
 QUOTED = WORDS["quoted"]
 DISCOURAGEMENT = WORDS["discouragement"]
 PROSE_CHECKS = WORDS["prose_checks"]
 LABEL_EXPLANATION = WORDS["label_explanation"]
-DATE = re.compile(r"20\d\d-\d\d(?:-\d\d)?")
+# 日期两边不再接数字、月份在 01 到 12：「2000-2500 行」「2048-65 这一段」是数字区间
+DATE_PATTERN = r"(?<!\d)20\d\d-(?:0[1-9]|1[0-2])(?:-\d\d)?(?!\d)"
+DATE = re.compile(DATE_PATTERN)
+# 标题末尾的括注（「历史版本（旧）」）不算进标题的字面
+TRAILING_PARENTHETICAL = re.compile(r"\s*[（(][^（）()]*[）)]$")
 INLINE_CODE = re.compile(r"`[^`]*`")
 HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.*)$")
 FENCE = re.compile(r"^\s*(?:```|~~~)")
@@ -166,7 +176,7 @@ PARAGRAPH_LABELS = ["为什么", "依据", "理由", "实测", "经过", "原因
 PARAGRAPH_CONJUNCTIONS = ["因为", "之所以"]
 PARAGRAPH_LABEL_DELIMITERS = "：:（(，,。、 \t是"
 HALF_SENTENCE = re.compile(
-    r"(?:[（(，,；;。]|——)\s*(?:20\d\d-\d\d(?:-\d\d)?\s*)?"
+    r"(?:[（(，,；;。]|——)\s*(?:" + DATE_PATTERN + r"\s*)?"
     r"(实测|试跑|踩过|撞上|撞过|因为|之所以|(?:为什么|依据|理由|原因|经过)(?=[：:\s]))"
 )
 LEXICAL_EXPLANATIONS = [
@@ -179,7 +189,12 @@ LEXICAL_EXPLANATIONS = [
     ("「否则」「不然」后跟后果", re.compile(r"(?:否则|不然)[，,]?[^，。；,;]{0,15}?(?:会|没区别|等于|不是|白跑|白做|看不出|分不出|证明不了)")),
     ("论证与来历的固定说法", re.compile(r"病根|算一遍就知道|差别不在|早晚(?!高峰)|没人知道|三个月后|第一次记|第一次写成|用户原话|用户当天|当天质疑")),
 ]
-HISTORY_LINK = re.compile(r"\]\([^)]*(?:records/|CHANGELOG\.md)")
+# 指向历史的两种指法，见文件头。指引词与目标之间只许隔冒号、空白、反引号与「」。
+HISTORY_LINK_PATTERN = r"\]\([^)]*?(?:records/|CHANGELOG\.md|(?<=[(/])kb/[^)]*?(?:history|历史|履歴))"
+if WORDS.get("history_pointer_words"):
+    HISTORY_LINK_PATTERN += (r"|(?:" + WORDS["history_pointer_words"] + r")[\s:：`「]*(?:[^\s`」]*/)?"
+                             r"(?:CHANGELOG\.md|records/|kb/[^\s`」]*?(?:history|历史|履歴))")
+HISTORY_LINK = re.compile(HISTORY_LINK_PATTERN)
 
 def without_quoted(text):
     previous = None
@@ -237,6 +252,11 @@ for path in scanned_targets:
         for index, line in enumerate(lines)
     ]
     for index, line in enumerate(lines):
+        if JUDGE_CONSUMER:
+            for pattern, kind in ((CONSUMER_NAME, "使用者项目的名字"), (NUMBERED_STAGE_FILE, "门禁目录里带序号的具体文件名")):
+                match = pattern.search(line) if pattern is not None else None
+                if match:
+                    consumer_mentions.append(f"{relative_path}:{index + 1}（{kind}「{match.group(0)}」）：{line.strip()[:90]}")
         if fenced[index]:
             continue
         scanned_lines += 1
@@ -245,7 +265,7 @@ for path in scanned_targets:
         heading = HEADING.match(line)
         if heading:
             title = HEADING_NUMBER.sub("", heading.group(1)).strip().strip("「」*`").strip()
-            if title.casefold() in HISTORY_HEADINGS:
+            if HISTORY_HEADING.fullmatch(TRAILING_PARENTHETICAL.sub("", title).strip().strip("「」*`").strip()):
                 history_sections.append(f"{location}：{line.strip()}")
             argument_opener = ARGUMENT_HEADING.match(title)
             if argument_opener:
@@ -274,11 +294,6 @@ for path in scanned_targets:
                     lexical_explanations.append(f"{location}（{kind}「{match.group(0).strip()}」）：…{unquoted_line[excerpt_start:match.end() + 24].strip()}…")
         if HISTORY_LINK.search(line) and not DISCOURAGEMENT.search(line):
             bare_links.append(f"{location}：{line.strip()[:90]}")
-        if JUDGE_CONSUMER:
-            for pattern, kind in ((CONSUMER_NAME, "使用者项目的名字"), (NUMBERED_STAGE_FILE, "门禁目录里带序号的具体文件名")):
-                match = pattern.search(line) if pattern is not None else None
-                if match:
-                    consumer_mentions.append(f"{location}（{kind}「{match.group(0)}」）：{line.strip()[:90]}")
     index = 0
     while PROSE_CHECKS and index < len(lines):
         if not starts_paragraph[index]:
@@ -311,10 +326,10 @@ def report(entries, summary, *steps):
 report(exclude_problems, "条排除项不合规（.claude/rules-lint-exclude）：",
        "每条排除写成「路径 # 理由」，路径指向真实的规则文件，理由不许省；",
        "文件已经回扫完就把那一行删掉——排除只缩不涨。")
-report(history_sections, "个记录小节（标题带「历史」或「变更史」）——规则是执行用的，不是说明：",
+report(history_sections, "个记录小节（标题就是「历史版本」「版本历史」「变更记录」这类记录名）——规则是执行用的，不是说明：",
        f"把这一节整段{MOVE_HINT}；",
        "规则文件不留历史节（rules/rules-discipline.md 第 5 条）。")
-report(argument_sections, f"个论证小节（标题以{WORDS['argument_words']}这类论证词起头）：",
+report(argument_sections, f"个论证小节（标题以{WORDS['argument_words']}这类论证词起头，「理由」「原因」这类后面紧跟标点或空白）：",
        f"把这一节整段{MOVE_HINT}；",
        "里面那句判得出该不该做的，改写成判据留在正文（rules/rules-discipline.md 第 2 条）。")
 report(dated_lines_found, "行写了日期——规矩不写日期：",
@@ -332,7 +347,7 @@ report(lexical_explanations, "处词法说明（「实测」「今天」后跟�
        "执行者要照它分支的前提不删，改写成一条指令（条件 → 动作）。")
 report(bare_links, "处指向历史的链接没带劝阻句：",
        f"在同一行写上{WORDS['discouragement_example']}，一字不许省；",
-       "指的不是历史，就别链到 records/ 或 CHANGELOG.md。")
+       "指的不是历史，就别链到 records/、CHANGELOG.md 或 kb 里的变更史。")
 
 report(consumer_mentions, "处写了某一个使用者的东西（本包的规则不指名）：",
        "改成不指名的形态：项目写成「项目」「使用者项目」，具体文件名写成 `.claude/gate.d/` 这类约定路径或 `<阶段名>` 占位；",

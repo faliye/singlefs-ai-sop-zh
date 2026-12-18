@@ -25,7 +25,7 @@
     只跑文件头 `# session-check-sources:` 里列了这一次 source 的；标准输入给钩子的 JSON，工作目录是项目根，
     跑不过文件头 `# session-check-timeout: <秒>` 就杀掉。退 0 且有输出的，输出拼进上下文，前面一行「【<项名>】」；退 0 没输出的不补。
 检查项：检查项目录下每个不以 . 起头、不是 .md 的普通文件算一项，项名是文件名。文件头要有两行：
-  `# session-check-sources: <startup resume clear compact 里的几个>`、`# session-check-timeout: <1 到 TIMEOUT_MAXIMUM_SECONDS 的整数>`；
+  `# session-check-sources: <startup resume clear compact fork 里的几个>`、`# session-check-timeout: <1 到 TIMEOUT_MAXIMUM_SECONDS 的整数>`；
   要有执行位，带 `--selftest` 时自证要过（--check-items 判）。
 没查成也照常放行：检查项退非 0、超时、起不来、文件头写错，钩子输入解不开，补提示时抛异常，都退 0，
   上下文里（输入解不开时是 stderr）写一行「没查成」与原因，检出记录追加一行。
@@ -69,7 +69,7 @@ BREAK_SWITCHES = {
     "summary-dropped": "压缩之前补摘要说明（zh）",
 }
 
-SOURCES = ("startup", "resume", "clear", "compact")
+SOURCES = ("startup", "resume", "clear", "compact", "fork")
 TIMEOUT_MAXIMUM_SECONDS = 120
 ITEM_SELFTEST_TIMEOUT_SECONDS = 300
 HEADER_LINES_READ = 40
@@ -180,7 +180,7 @@ def item_header(path: str):
     except OSError as error:
         return None, None, f"读不了（{error}）"
     if not sources:
-        return None, None, "文件头没写 # session-check-sources: <startup resume clear compact 里的几个>"
+        return None, None, "文件头没写 # session-check-sources: <startup resume clear compact fork 里的几个>"
     unknown = [source for source in sources if source not in SOURCES]
     if unknown:
         return None, None, f"# session-check-sources: 里有不认得的 source：{' '.join(unknown)}（只认 {' '.join(SOURCES)}）"
@@ -383,6 +383,11 @@ def run_selftest_cases() -> list:
             summary = summary_instructions(language)
             expect(f"压缩之前补摘要说明（{language}）", expected in summary, summary or "（空）")
 
+        write_item(items, "fork-only", 'echo "分叉之后才跑"', sources="fork")
+        forked = context("fork")
+        expect("fork 起的会话跑列了 fork 的项", "【fork-only】\n分叉之后才跑" in forked and "没查成" not in forked, forked)
+        expect("startup 不跑只列了 fork 的项", "分叉之后才跑" not in context("startup"), "startup 跑了 fork-only")
+        os.remove(os.path.join(items, "fork-only"))
         write_item(items, "slow", "sleep 5", timeout="1")
         slow = context("startup")
         expect("超时的检查项杀掉、报没查成", "检查项 slow 没查成：过了 1 秒没跑完" in slow, slow)
@@ -411,7 +416,7 @@ def run_selftest_cases() -> list:
     return misjudged_cases
 
 
-SELFTEST_CASE_COUNT = 19
+SELFTEST_CASE_COUNT = 21
 HOOK_PATH_COUNT = 4
 
 

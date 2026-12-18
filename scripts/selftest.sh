@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# admission: inputs-changed ./ ../I18N ../install.sh ../VERSION ../templates ../agents ../skills ../rules ../CLAUDE.md ../GLOSSARY.md ../.gitignore tool:cargo tool:rustc tool:cargo-clippy tool:rustfmt tool:git tool:python3 tool:gawk tool:bash
+# admission: inputs-changed ./ ../I18N ../install.sh ../VERSION ../templates ../agents ../skills ../rules ../GLOSSARY.md ../.gitignore tool:cargo tool:rustc tool:cargo-clippy tool:rustfmt tool:git tool:python3 tool:gawk tool:bash
 # run-condition: command git python3 gawk
 # 门禁自己的测试：拿一组「本该红」和「本该绿」的样本喂给各个门禁脚本，看它判得对不对。
 #
@@ -289,6 +289,20 @@ run_scripted "doc-lint-fix-names/自证通过" 0 "自证通过（查了" "个弄
   python3 "$SCRIPTS/doc-lint-fix-names.py" --selftest
 run_scripted "doc-lint-fix-names/弄坏开关的值不认要拒绝" 2 "DOC_LINT_FIX_NAMES_BREAK 的值不认" -- \
   env DOC_LINT_FIX_NAMES_BREAK=no-such-switch python3 "$SCRIPTS/doc-lint-fix-names.py" --selftest
+# 就地改写保住原来的换行；有一份不是 UTF-8 时一份都不改（先查完再动手）
+fix_names_directory="$temporary_directory/fix-names-bytes"; mkdir -p "$fix_names_directory/kb/decisions"
+printf '## D1 数据可移动性 —— 已定\n\n正文。\n' > "$fix_names_directory/kb/decisions/01-a.md"
+printf '# 笔记\r\n\r\n按 D1 办。\r\n' > "$fix_names_directory/kb/crlf.md"
+run_scripted "doc-lint-fix-names/改写保住 CRLF" 0 "补了 1 处" "CRLF 还在" -- \
+  bash -c 'python3 "$1" --registry-root "$2/kb" "$2/kb/crlf.md" || exit $?; grep -c $'"'"'\r$'"'"' "$2/kb/crlf.md" > "$2/crlf-count"; [[ "$(< "$2/crlf-count")" == 3 ]] && echo CRLF 还在' \
+  fix_names_crlf "$SCRIPTS/doc-lint-fix-names.py" "$fix_names_directory"
+fix_names_bad_encoding_directory="$temporary_directory/fix-names-encoding"; mkdir -p "$fix_names_bad_encoding_directory/kb/decisions"
+cp "$fix_names_directory/kb/decisions/01-a.md" "$fix_names_bad_encoding_directory/kb/decisions/"
+printf '# 笔记\n\n按 D1 办。\n' > "$fix_names_bad_encoding_directory/kb/first.md"
+printf '# \xb1\xea\xcc\xe2\n\n按 D1 办。\n' > "$fix_names_bad_encoding_directory/kb/gbk.md"
+run_scripted "doc-lint-fix-names/有一份不是 UTF-8 就一份都不改" 2 "不是 UTF-8" "第一份没动" -- \
+  bash -c 'python3 "$1" --registry-root "$2/kb" "$2/kb/first.md" "$2/kb/gbk.md"; fix_exit_code=$?; grep -q "按 D1 办" "$2/kb/first.md" && echo 第一份没动; exit $fix_exit_code' \
+  fix_names_encoding "$SCRIPTS/doc-lint-fix-names.py" "$fix_names_bad_encoding_directory"
 
 # 扫描范围不许随包所在的路径变：同一个样本在包仓里与在项目副本（路径里有 /singlefs-ai-sop/）里要判得一样。
 # 这里把脚本拷到一个路径里带 /singlefs-ai-sop/ 的地方再跑同一个样本。
@@ -365,6 +379,22 @@ cp "$fixtures_directory/scan/clean.sh" "$lint_copy_scenario_directory/project/.c
 run_scripted "gate-lint/项目里单跑不报副本里的样本" 0 "门禁自检通过" -- bash "$installed_package_copy/scripts/gate-lint.sh" "$lint_copy_scenario_directory/project"
 run_scripted "shell-lint/项目里单跑不报副本里的样本" 0 "shell 纪律检查通过" -- bash "$installed_package_copy/scripts/shell-lint.sh" "$lint_copy_scenario_directory/project"
 
+# 扫描根下的 .git 不扫：准入指纹的记录（.git/sop-preflight/ 下）文件名以 .sh 结尾，扫进去脚本数就多算，内容碰巧像拒绝还会判红。
+for lint_name in shell-lint gate-lint; do
+  git_record_scenario="$temporary_directory/$lint_name-git-records"; mkdir -p "$git_record_scenario/.git/sop-preflight"
+  cp "$fixtures_directory/scan/clean.sh" "$git_record_scenario/clean.sh"
+  cp "$fixtures_directory/scan/root-pkill.sh" "$git_record_scenario/.git/sop-preflight/pkill-record.sh"
+  cp "$fixtures_directory/scan/root-nakeddie.sh" "$git_record_scenario/.git/sop-preflight/nakeddie-record.sh"
+  mkdir -p "$temporary_directory/$lint_name-empty"
+done
+run_scripted "shell-lint/不扫 .git 下的记录" 0 "共 1 个脚本" -- env SHELL_LINT_DIR="$temporary_directory/shell-lint-git-records" bash "$SCRIPTS/shell-lint.sh"
+run_scripted "gate-lint/不扫 .git 下的记录" 0 "门禁自检通过：1 个脚本" -- env GATE_LINT_DIR="$temporary_directory/gate-lint-git-records" bash "$SCRIPTS/gate-lint.sh"
+# 一个脚本都没扫到不是通过（rules/show-me-test.md「门禁不许假装通过」）
+run_scripted "shell-lint/一个脚本都没扫到退 77" 77 "本阶段无对象可判" -- env SHELL_LINT_DIR="$temporary_directory/shell-lint-empty" bash "$SCRIPTS/shell-lint.sh"
+run_scripted "gate-lint/一个脚本都没扫到退 77" 77 "本阶段无对象可判" -- env GATE_LINT_DIR="$temporary_directory/gate-lint-empty" bash "$SCRIPTS/gate-lint.sh"
+mkdir -p "$temporary_directory/doc-lint-empty"
+run_scripted "doc-lint/一份文档都没检查到退 77" 77 "本阶段无对象可判" -- bash "$SCRIPTS/doc-lint.sh" "$temporary_directory/doc-lint-empty"
+
 # ════ shell-lint ═════════════════════════════════════════
 head1 "门禁自证：shell-lint 的判别力"
 for fixture_directory in "$fixtures_directory"/shell-lint/*/; do
@@ -423,17 +453,17 @@ run_scripted "pattern-process-guard/弄坏开关的值不认要拒绝" 1 "PATTER
 pattern_guard_unjudged_copy="$temporary_directory/pattern-guard-unjudged"
 for pattern_guard_unjudged_kind in grep python; do
   mkdir -p "$pattern_guard_unjudged_copy/$pattern_guard_unjudged_kind/claude-hooks"
-  copy_with_core_scripts "$SCRIPTS/pattern-process.py" "$pattern_guard_unjudged_copy/$pattern_guard_unjudged_kind/"
+  copy_with_core_scripts "$SCRIPTS/pattern-process.py" "$SCRIPTS/shell-heredoc.py" "$pattern_guard_unjudged_copy/$pattern_guard_unjudged_kind/"
   cp "$SCRIPTS/claude-hooks/pattern-process-guard.sh" "$pattern_guard_unjudged_copy/$pattern_guard_unjudged_kind/claude-hooks/"
 done
-sed -i "s/'pgrep(/'pgrep((/" "$pattern_guard_unjudged_copy/grep/lib.sh"
+sed -i "s/'pgrep|'/'pgrep((|'/" "$pattern_guard_unjudged_copy/grep/lib.sh"
 sed -i 's/^import json, os, re, shlex, sys$/&, selftest_missing_module/' "$pattern_guard_unjudged_copy/python/pattern-process.py"
 pattern_guard_unjudged_case='grep -qF -- "$1" "$2" || { echo "没改坏到「$1」那一处，这条用例什么也没测"; exit 3; }; bash "$3" < "$4"'
 run_scripted "pattern-process-guard/判据编译不了时放行并留一行" 1 "判据出错（编译不了" "这条命令没判" -- \
-  bash -c "$pattern_guard_unjudged_case" unjudged_case "'pgrep((" "$pattern_guard_unjudged_copy/grep/lib.sh" \
+  bash -c "$pattern_guard_unjudged_case" unjudged_case "'pgrep((|'" "$pattern_guard_unjudged_copy/grep/lib.sh" \
     "$pattern_guard_unjudged_copy/grep/claude-hooks/pattern-process-guard.sh" "$fixtures_directory/pattern-process-guard/coprocpgrep/input.json"
 run_scripted "pattern-process-guard/PATTERN_PROCESS_GUARD_BREAK=quiet-unjudged 时判据出错一声不响放行" 0 -- \
-  env PATTERN_PROCESS_GUARD_BREAK=quiet-unjudged bash -c "$pattern_guard_unjudged_case" unjudged_case "'pgrep((" "$pattern_guard_unjudged_copy/grep/lib.sh" \
+  env PATTERN_PROCESS_GUARD_BREAK=quiet-unjudged bash -c "$pattern_guard_unjudged_case" unjudged_case "'pgrep((|'" "$pattern_guard_unjudged_copy/grep/lib.sh" \
     "$pattern_guard_unjudged_copy/grep/claude-hooks/pattern-process-guard.sh" "$fixtures_directory/pattern-process-guard/coprocpgrep/input.json"
 run_scripted "pattern-process-guard/判法自己出错时放行并留一行" 1 "自己出错了（python 退出码 1），这条命令没判" -- \
   bash -c "$pattern_guard_unjudged_case" unjudged_case "selftest_missing_module" "$pattern_guard_unjudged_copy/python/pattern-process.py" \
@@ -490,7 +520,7 @@ run_scripted "courtesy-phrase-check/自证通过" 0 "courtesy-phrase 自证：" 
   bash "$SCRIPTS/claude-hooks/courtesy-phrase-check.sh" --selftest
 
 # ════ proc.py（按进程号找、等、停）═══════════════════════
-# 它是钩子给出的替代写法，自证坏了等于出路是假的。三个破坏开关各关掉一样东西，自证必须判红。
+# 它是钩子给出的替代写法，自证坏了等于出路是假的。四个破坏开关各关掉一样东西，自证必须判红。
 head1 "门禁自证：proc.py 的判别力"
 run_scripted "proc/自证通过" 0 "proc.py 自证通过" -- python3 "$SCRIPTS/proc.py" --selftest
 run_scripted "proc/PROC_BREAK=ancestors 必须判红" 1 "find 列出了发出这条命令的进程自己" -- \
@@ -501,6 +531,13 @@ run_scripted "proc/PROC_BREAK=timeout 必须判红" 1 "3 秒没返回" -- \
   env PROC_BREAK=timeout python3 "$SCRIPTS/proc.py" --selftest
 run_scripted "proc/PROC_BREAK=stopself 必须判红" 1 "stop 停自己的祖先应当拒绝" -- \
   env PROC_BREAK=stopself python3 "$SCRIPTS/proc.py" --selftest
+# 线程号不换成所在的进程号：祖先的线程号过得了祖先检查。信号只投给自证自己起的那个多线程 python
+run_scripted "proc/PROC_BREAK=thread-ids 必须判红" 1 "stop 停祖先的线程应当拒绝" -- \
+  env PROC_BREAK=thread-ids python3 "$SCRIPTS/proc.py" --selftest
+run_scripted "proc/PROC_BREAK 的值不认要拒绝" 2 "PROC_BREAK 的值不认：no-such-switch" -- \
+  env PROC_BREAK=no-such-switch python3 "$SCRIPTS/proc.py" --selftest
+run_scripted "proc/正常子命令见到 PROC_BREAK 要拒绝" 2 "PROC_BREAK=stopself 设着" -- \
+  env PROC_BREAK=stopself python3 "$SCRIPTS/proc.py" find sleep
 
 # ════ 准入与运行条件（rules/preflight-discipline.md）═══════
 # 三样各自要会红：preflight-lint 判文件头与开头；preflight.py 现判时拒绝得了、--force 放得过、输入没变拦得住；
@@ -519,11 +556,11 @@ run_scripted "preflight-lint/弄坏开关 split-rust-entries：拆开的 Rust �
 make_preflight_package() { # make_preflight_package <目录>：只带判条件那几份真脚本的最小包
   mkdir -p "$1/scripts/claude-hooks" "$1/scripts/githooks"
   copy_with_core_scripts "$SCRIPTS/preflight-lint.py" \
-    "$SCRIPTS/claude-hook-lib.sh" "$SCRIPTS/session-transcript.py" "$SCRIPTS/package-family.py" "$SCRIPTS/evidence-exclude.py" "$SCRIPTS/registry-table.py" "$SCRIPTS/rust-lexer.py" "$SCRIPTS/source-files.py" "$SCRIPTS/break-switch-selftest.py" "$SCRIPTS/selftest-repository-gates.sh" "$SCRIPTS/selftest-gate-decisions.sh" "$1/scripts/"
+    "$SCRIPTS/claude-hook-lib.sh" "$SCRIPTS/session-transcript.py" "$SCRIPTS/package-family.py" "$SCRIPTS/evidence-exclude.py" "$SCRIPTS/registry-table.py" "$SCRIPTS/rust-lexer.py" "$SCRIPTS/shell-heredoc.py" "$SCRIPTS/source-files.py" "$SCRIPTS/break-switch-selftest.py" "$SCRIPTS/selftest-repository-gates.sh" "$SCRIPTS/selftest-gate-decisions.sh" "$1/scripts/"
   cp "$SCRIPTS/../I18N" "$1/I18N"
 }
 preflight_package="$temporary_directory/preflight-scope-clean"; make_preflight_package "$preflight_package"
-run_scripted "preflight-lint/本包的默认范围全写了就绿" 0 "判了 2 个脚本（脚本 2）" "排除 13 个" -- python3 "$preflight_package/scripts/preflight-lint.py" "$preflight_package"
+run_scripted "preflight-lint/本包的默认范围全写了就绿" 0 "判了 2 个脚本（脚本 2）" "排除 14 个" -- python3 "$preflight_package/scripts/preflight-lint.py" "$preflight_package"
 preflight_package="$temporary_directory/preflight-scope"; make_preflight_package "$preflight_package"
 for undeclared_script_path in install.sh scripts/undeclared.sh scripts/claude-hooks/undeclared-hook.sh scripts/githooks/pre-commit; do
   printf '#!/usr/bin/env bash\necho 没写条件\n' > "$preflight_package/$undeclared_script_path"
@@ -616,6 +653,20 @@ run_scripted "preflight/同一个脚本已有实例在跑就拒绝" 78 "已有 1
   competing_instance_exit_code=0; bash "$1" || competing_instance_exit_code=$?
   touch "$stop_file"; wait "$running_instance_process_id"
   exit "$competing_instance_exit_code"' single_instance "$preflight_runtime_repository/scripts/single.sh" "$preflight_runtime_repository"
+# 解释器的短选项合写（bash -eo pipefail、python3 -Wonce）时，后面那个参数照样认成脚本
+for interpreter_and_script in 'bash -eo pipefail:single.sh' 'python3 -Wonce:single.py'; do
+  run_scripted "preflight/另一个实例带合写选项起的也认得出（${interpreter_and_script%%:*}）" 78 "已有 1 个实例在跑" -- bash -c '
+    stop_file="$2/stop-combined"; running_instance_output="$2/running-instance-combined.out"; rm -f "$stop_file"
+    read -r -a interpreter_command <<<"$3"
+    SAMPLE_STOP_FILE="$stop_file" "${interpreter_command[@]}" "$1" > "$running_instance_output" 2>&1 & running_instance_process_id=$!
+    for ((waited_tenths = 0; waited_tenths < 100; waited_tenths++)); do
+      if grep -q 起来了 "$running_instance_output" 2>/dev/null; then break; fi
+      sleep 0.1
+    done
+    competing_instance_exit_code=0; "${interpreter_command[0]}" "$1" || competing_instance_exit_code=$?
+    touch "$stop_file"; wait "$running_instance_process_id"
+    exit "$competing_instance_exit_code"' single_instance_combined "$preflight_runtime_repository/scripts/${interpreter_and_script#*:}" "$preflight_runtime_repository" "${interpreter_and_script%%:*}"
+done
 run_scripted "preflight/没有别的实例就照跑" 0 "起来了" -- bash "$preflight_runtime_repository/scripts/single.sh"
 run_scripted "preflight/python 脚本条件不满足就拒绝" 78 "设了 SAMPLE_BLOCKED 就不许跑" -- env SAMPLE_BLOCKED=1 python3 "$preflight_runtime_repository/scripts/tool.py" 甲
 run_scripted "preflight/python 脚本 --force 照跑、从 sys.argv 里摘掉" 0 "跑了 参数=['甲'] 强制=[运行 check" \
@@ -633,6 +684,15 @@ printf '跳过一部分样本的输入\n' > "$preflight_runtime_repository/input
 run_scripted "preflight/有一部分本次未跑就不记（前半：跳过一部分）" 0 "这一次有 1 部分本次未跑" -- env SAMPLE_SKIP_PART=1 bash "$preflight_runtime_repository/scripts/partial.sh"
 run_scripted "preflight/有一部分本次未跑就不记（后半：照判输入变了）" 0 "跑了" -- bash "$preflight_runtime_repository/scripts/partial.sh"
 run_scripted "preflight/全跑了的那一次照记（输入没变就拒绝）" 78 "以来没变" -- bash "$preflight_runtime_repository/scripts/partial.sh"
+# 登记目录里被 .gitignore 忽略的文件（实验数据、镜像）变了也算输入变了；字节码缓存变了不算
+mkdir -p "$preflight_runtime_repository/ignored-data/__pycache__"; printf '*.bin\n__pycache__/\n*.pyc\n' > "$preflight_runtime_repository/.gitignore"
+printf '参数\n' > "$preflight_runtime_repository/ignored-data/params.txt"; printf '甲\n' > "$preflight_runtime_repository/ignored-data/disk.bin"
+printf '字节码甲\n' > "$preflight_runtime_repository/ignored-data/__pycache__/m.cpython-312.pyc"
+run_scripted "preflight/被忽略的输入（前半：第一次跑）" 0 "跑了" -- bash "$preflight_runtime_repository/scripts/ignored-input.sh"
+printf '乙\n' > "$preflight_runtime_repository/ignored-data/disk.bin"
+run_scripted "preflight/被忽略的输入变了算输入变了" 0 "跑了" -- bash "$preflight_runtime_repository/scripts/ignored-input.sh"
+printf '字节码乙\n' > "$preflight_runtime_repository/ignored-data/__pycache__/m.cpython-312.pyc"
+run_scripted "preflight/只有字节码缓存变了不算输入变了" 78 "以来没变" -- bash "$preflight_runtime_repository/scripts/ignored-input.sh"
 
 # ════ show-me-test（要 git 仓才摆得出场景，现搭现跑）═════
 head1 "门禁自证：show-me-test 的判别力"
@@ -755,6 +815,8 @@ run_scripted "show-me-test/混着只改注释的那份也照拒改代码的那�
 run_scripted "comment-only-change/自证" 0 "自证通过" "个弄坏开关逐个打开，各自红在点名的样本上" -- python3 "$SCRIPTS/comment-only-change.py" --selftest
 run_scripted "comment-only-change/弄坏开关的值不认要拒绝" 2 "COMMENT_ONLY_CHANGE_BREAK 的值不认" -- \
   env COMMENT_ONLY_CHANGE_BREAK=no-such-switch python3 "$SCRIPTS/comment-only-change.py" --selftest
+run_scripted "comment-only-change/不在自证里设着弄坏开关要拒绝" 2 "COMMENT_ONLY_CHANGE_BREAK=doc-code-ignored 设着" -- \
+  env COMMENT_ONLY_CHANGE_BREAK=doc-code-ignored python3 "$SCRIPTS/comment-only-change.py" "$SCRIPTS" HEAD crates/sample/src/lib.rs
 
 # 大过管道缓冲的新文件里的内联测试照样算数（同 gate-lint 那条 grep -q 的坑，方向相反：这边是把带测试的判成没带）。
 show_me_test_repository="$temporary_directory/show-me-test-big-file"; make_crates_repository "$show_me_test_repository"
@@ -871,6 +933,56 @@ bump_custom_root_scenario="$temporary_directory/bump-custom-root"; mkdir -p "$bu
 make_bump_package "$bump_custom_root_scenario/other-dir" zh en; mkdir -p "$bump_custom_root_scenario/other-dir/f-en"
 run_scripted "bump/支持 --root 显式指定语言仓目录" 0 "f-zh  → 0.0.3" "f-en  → 0.0.3" -- bash "$bump_custom_root_scenario/other-dir/f-zh/scripts/bump.sh" 0.0.3 --root "$bump_custom_root_scenario/other-dir"
 run_scripted "bump/认不出选项时拒绝" 1 "认不出的参数" -- bash "$bump_custom_root_scenario/other-dir/f-zh/scripts/bump.sh" 0.0.3 --unknown
+# 版本号只许往上走：比现在旧的号、与各仓现在相同的号都拒绝，而且一份都不写。
+bump_family_directory="$temporary_directory/bump-downgrade"; make_bump_package "$bump_family_directory" zh en; mkdir -p "$bump_family_directory/f-en"
+printf '0.0.5\n' > "$bump_family_directory/f-zh/VERSION"; printf '0.0.5\n' > "$bump_family_directory/f-en/VERSION"
+run_scripted "bump/比现在旧的号要拒绝" 1 "版本号不许降" "VERSION 仍是 0.0.5" -- \
+  bash -c 'bash "$1/f-zh/scripts/bump.sh" 0.0.4; bump_exit_code=$?; echo "VERSION 仍是 $(cat "$1/f-zh/VERSION")"; exit $bump_exit_code' bump_downgrade "$bump_family_directory"
+bump_family_directory="$temporary_directory/bump-same"; make_bump_package "$bump_family_directory" zh en; mkdir -p "$bump_family_directory/f-en"
+printf '0.0.1\n' > "$bump_family_directory/f-en/VERSION"
+run_scripted "bump/各仓都已经是这个号要拒绝" 1 "没有要升的" -- bash "$bump_family_directory/f-zh/scripts/bump.sh" 0.0.1
+# 升到一半断掉之后原样重跑：一个仓已经是新号、另一个还是旧号，照升。
+bump_family_directory="$temporary_directory/bump-resume"; make_bump_package "$bump_family_directory" zh en; mkdir -p "$bump_family_directory/f-en"
+printf '0.0.2\n' > "$bump_family_directory/f-zh/VERSION"; printf '0.0.1\n' > "$bump_family_directory/f-en/VERSION"
+run_scripted "bump/升到一半之后原样重跑照升" 0 "f-en  → 0.0.2" -- bash "$bump_family_directory/f-zh/scripts/bump.sh" 0.0.2
+bump_family_directory="$temporary_directory/bump-no-languages"; make_bump_package "$bump_family_directory" ""
+run_scripted "bump/没声明语言要拒绝" 1 "没有声明语言" -- bash "$bump_family_directory/f-zh/scripts/bump.sh" 0.0.2
+
+# ════ 钩子外壳：判定脚本不在 ═════════════════════════════
+head1 "门禁自证：判定脚本不在时钩子不拦"
+# python3 打不开文件自己退 2，Claude Code 把 2 当成拦下：副本只拷到一半时，挂在每一次工具调用上的钩子会把调用全拒掉。
+# 四个外壳各走一条转交的路（exec_hook_judge、三处自己起 python3 的），包里故意不放它们的判定脚本。
+for hook_without_judge in courtesy-phrase-check.sh pattern-process-guard.sh root-entry-guard.sh code-length-guard.sh; do
+  hook_package="$temporary_directory/hook-judge-missing-${hook_without_judge%.sh}"; make_preflight_package "$hook_package"
+  cp "$SCRIPTS/claude-hooks/$hook_without_judge" "$hook_package/scripts/claude-hooks/"
+  run_scripted "钩子/$hook_without_judge 的判定脚本不在时退 1 不拦" 1 "不在，这一次没判" -- \
+    bash -c 'bash "$1" < "$2"' hook_judge_missing "$hook_package/scripts/claude-hooks/$hook_without_judge" "$fixtures_directory/scan/hook-pretool-bash.json"
+done
+
+# ════ 钩子外壳：没有 gawk ═════════════════════════════════
+head1 "门禁自证：没有 gawk 时转交给 python 的钩子照判"
+# lib.sh 一 source 就查 gawk：外壳 source 它的话，没有 gawk 时退 1、什么都不判。外壳只 source preflight.sh 与 claude-hook-lib.sh。
+# 假的 awk 报一个不是 GNU 的版本；输出里出现「需要 gawk」就是外壳又 source 了 lib.sh。
+# 每个钩子一个自己的目录：后台跑的用例不许共用目录
+for hook_without_gawk in borrowed-convention-guard.sh code-length-guard.sh courtesy-phrase-check.sh halt-registration.sh \
+    message-target-guard.sh session-checks.sh session-number-title.sh unanswered-message-check.sh; do
+  no_gawk_bin="$temporary_directory/no-gawk-${hook_without_gawk%.sh}"; mkdir -p "$no_gawk_bin"
+  printf '#!/usr/bin/env bash\necho "mawk 1.3.4 20200120"\n' > "$no_gawk_bin/awk"; chmod +x "$no_gawk_bin/awk"
+  run_scripted "钩子/$hook_without_gawk 没有 gawk 时照判" 0 "判了" -- \
+    bash -c 'hook_output="$(PATH="$1:$PATH" bash "$2" < "$3" 2>&1)"; hook_exit_code=$?
+      if [[ "$hook_output" == *"需要 gawk"* ]]; then printf "没判：%s\n" "$hook_output"; exit 1; fi
+      printf "判了（退出码 %s）\n" "$hook_exit_code"' hook_without_gawk "$no_gawk_bin" "$SCRIPTS/claude-hooks/$hook_without_gawk" \
+    "$fixtures_directory/scan/hook-pretool-bash.json"
+done
+
+# ════ 装进项目的副本：自证的准入 ═════════════════════════
+head1 "门禁自证：副本不带 CLAUDE.md 时自证的准入不拒绝"
+# 装进项目的副本不带本包的 CLAUDE.md（README「怎么用」）。selftest.sh 把它登记成输入的话，项目里「门禁判别力」每一轮都被预判拒掉、按失败记。
+installed_copy_project="$temporary_directory/selftest-admission-in-copy"; mkdir -p "$installed_copy_project"
+git -C "$installed_copy_project" init -q
+copy_package_without_git "$installed_copy_project/.claude/f"; rm -f "$installed_copy_project/.claude/f/CLAUDE.md"
+run_scripted "preflight/副本不带 CLAUDE.md 时 selftest.sh 的准入不拒绝" 0 "met" -- \
+  python3 "$installed_copy_project/.claude/f/scripts/preflight.py" check "$installed_copy_project/.claude/f/scripts/selftest.sh"
 
 
 # ════ install.sh ═════════════════════════════════════════
@@ -880,6 +992,12 @@ head1 "门禁自证：install.sh 的判别力"
 install_scenario_directory="$temporary_directory/install-downgrade"; mkdir -p "$install_scenario_directory/project"
 printf '9.9.9\n' > "$install_scenario_directory/project/.singlefs-ai-sop-version"
 run_scripted "install/不给版本戳降级" 1 "不给版本戳降级" -- bash "$SCRIPTS/../install.sh" "$install_scenario_directory/project"
+
+# 经软链接调 install.sh、目标又是包自己：按物理路径认出是同一个目录，拒绝，一个文件都不铺
+install_scenario_directory="$temporary_directory/install-self-via-link"; copy_package_without_git "$install_scenario_directory/package"
+ln -s "$install_scenario_directory/package" "$install_scenario_directory/link"
+run_scripted "install/经软链接调也不装到自己身上" 1 "不能装到自己身上" "包里没多出 kb" -- \
+  bash -c 'cd "$1/package" && bash "$1/link/install.sh"; install_exit_code=$?; [[ -e "$1/package/.claude/kb" ]] || echo 包里没多出 kb; exit $install_exit_code' install_self_via_link "$install_scenario_directory"
 
 # 副本被 .gitignore 挡着，新 clone 出来的仓里它不存在。包装脚本 exec 一个不存在的路径，
 # 拿到的只有 bash 的「No such file or directory」，一句出路都没有——所以包装里要自己说清楚。
@@ -921,6 +1039,14 @@ make_sop_repository() { # make_sop_repository <目录> —— 一个已提交基
 version_discipline_repository="$temporary_directory/version-discipline-red"; make_sop_repository "$version_discipline_repository"
 printf 'echo more\n' >> "$version_discipline_repository/scripts/x.sh"
 run_scripted "version-discipline/改脚本不抬版本" 1 没抬 -- bash "$SCRIPTS/version-discipline.sh" "$version_discipline_repository"
+# 默认分支不叫 master、main（又没有远端）：已经提交的改动也要进窗口，基准不许落到 HEAD
+version_discipline_repository="$temporary_directory/version-discipline-trunk"; mkdir -p "$version_discipline_repository/scripts"
+printf '0.0.1\n' > "$version_discipline_repository/VERSION"; printf 'echo hi\n' > "$version_discipline_repository/scripts/x.sh"
+git -C "$version_discipline_repository" init -qb trunk; git -C "$version_discipline_repository" add -A
+git -C "$version_discipline_repository" -c user.email=selftest@local -c user.name=selftest commit -qm init
+printf 'echo more\n' >> "$version_discipline_repository/scripts/x.sh"
+git -C "$version_discipline_repository" -c user.email=selftest@local -c user.name=selftest commit -qam 改脚本不抬版本
+run_scripted "version-discipline/默认分支叫别的名字时已提交的改动照判" 1 没抬 -- bash "$SCRIPTS/version-discipline.sh" "$version_discipline_repository"
 
 version_discipline_repository="$temporary_directory/version-discipline-green"; make_sop_repository "$version_discipline_repository"
 printf 'echo more\n' >> "$version_discipline_repository/scripts/x.sh"
@@ -937,6 +1063,14 @@ git -C "$version_discipline_repository" -c user.email=selftest@local -c user.nam
 git -C "$version_discipline_repository" update-ref refs/sop/gate-ok HEAD
 printf 'echo v2-modified\n' >> "$version_discipline_repository/scripts/x.sh"
 run_scripted "version-discipline/门禁过闸后新改动不提版本要拦住" 1 没抬 -- bash "$SCRIPTS/version-discipline.sh" "$version_discipline_repository"
+# 新克隆的仓：没有 gate-ok，HEAD 与上游相同。抬版本的那个提交已经推上去了，不能替工作区里这一次的改动作保
+version_discipline_repository="$temporary_directory/version-discipline-fresh-clone"; make_sop_repository "$version_discipline_repository/origin-work"
+printf '0.0.2\n' > "$version_discipline_repository/origin-work/VERSION"; printf 'echo v2\n' >> "$version_discipline_repository/origin-work/scripts/x.sh"
+git -C "$version_discipline_repository/origin-work" add -A
+git -C "$version_discipline_repository/origin-work" -c user.email=selftest@local -c user.name=selftest commit -qm "bump to 0.0.2"
+git clone -q "$version_discipline_repository/origin-work" "$version_discipline_repository/fresh"
+printf 'echo v3\n' >> "$version_discipline_repository/fresh/scripts/x.sh"
+run_scripted "version-discipline/新克隆的仓里上一版抬的版本不算这一次的" 1 没抬 -- bash "$SCRIPTS/version-discipline.sh" "$version_discipline_repository/fresh"
 
 # 判据是「抬了」不是「动过」：往 VERSION 末尾加个空行就过闸的话，
 # 消费项目读到的内容一个字没变。
@@ -1051,6 +1185,11 @@ printf '改了一句\n' >> "$reference_package/rules/a.md"
 run_scripted "manifest/副本不带 CLAUDE.md 时别的篇目陈旧照红" 1 不一致 -- bash "$reference_package/scripts/manifest.sh"
 reference_package="$temporary_directory/manifest-repository/f-zh"; make_reference_package "$reference_package" f; rm "$reference_package/CLAUDE.md"; git -C "$reference_package" init -q
 run_scripted "manifest/SOP 仓缺 CLAUDE.md 照红" 1 不一致 -- bash "$reference_package/scripts/manifest.sh"
+# 清单覆盖的文件名带空白：清单按空白切字段记不了它，--update 拒绝并给出路，原来的清单一个字节都不动
+reference_package="$temporary_directory/manifest-whitespace/f-zh"; make_reference_package "$reference_package" f
+cp "$reference_package/MANIFEST.sha256" "$temporary_directory/manifest-whitespace/before"; printf '# 带空格的规则\n' > "$reference_package/rules/a b.md"
+run_scripted "manifest/文件名带空白时 --update 拒绝且清单不动" 1 "文件名带空白" "rules/a b.md" "怎么办" "清单一个字节都没动" -- \
+  bash -c 'bash "$1/f-zh/scripts/manifest.sh" --update; update_exit_code=$?; cmp -s "$1/before" "$1/f-zh/MANIFEST.sha256" && echo 清单一个字节都没动; exit $update_exit_code' manifest_whitespace "$temporary_directory/manifest-whitespace"
 
 reference_package="$temporary_directory/i18n/f-zh"; make_reference_package "$reference_package" f
 translation_repository="$temporary_directory/i18n/f-en"; mkdir -p "$translation_repository"
@@ -1100,6 +1239,20 @@ run_scripted "i18n-sync/没重译时 SOURCE-MANIFEST 一个字节都没动" 0 --
 language_family_directory="$temporary_directory/i18n-auto-source-manifest-missing"; make_reference_and_translation_pair "$language_family_directory"; rm -f "$language_family_directory/f-en/SOURCE-MANIFEST.sha256"
 run_scripted "i18n-sync/缺 SOURCE-MANIFEST 时 --update 替它补上" 0 \
   "SOURCE-MANIFEST 已照本仓清单刷新" -- bash "$language_family_directory/f-zh/scripts/i18n-sync.sh" --update "$language_family_directory"
+# --update 是先删后拷：译本仓的共享路径下有没提交、又不是上一次同步写进去的文件时，那个仓不许动。
+language_family_directory="$temporary_directory/i18n-update-local-change"; make_reference_and_translation_pair "$language_family_directory" >/dev/null
+git -C "$language_family_directory/f-en" add -A; git -C "$language_family_directory/f-en" -c user.name=selftest -c user.email=selftest@example.invalid commit -qm 基线
+cp "$fixtures_directory/scan/clean.sh" "$language_family_directory/f-en/scripts/only-in-translation.sh"
+run_scripted "i18n-sync/--update 不覆盖译本仓里没提交的文件" 1 "不是上一次同步写进去的" "scripts/only-in-translation.sh" "文件还在" -- \
+  bash -c 'bash "$1/f-zh/scripts/i18n-sync.sh" --update "$1"; update_exit_code=$?; [[ -f "$1/f-en/scripts/only-in-translation.sh" ]] && echo 文件还在; exit $update_exit_code' update_local_change "$language_family_directory"
+# 工作区攒着改动连跑两次 --update 是常态：第二次遇到的没提交文件是第一次写进去的，照同步。
+language_family_directory="$temporary_directory/i18n-update-twice"; make_reference_and_translation_pair "$language_family_directory" >/dev/null
+git -C "$language_family_directory/f-en" add -A; git -C "$language_family_directory/f-en" -c user.name=selftest -c user.email=selftest@example.invalid commit -qm 基线
+printf '# 参照仓第一次改\n' >> "$language_family_directory/f-zh/install.sh"
+bash "$language_family_directory/f-zh/scripts/i18n-sync.sh" --update "$language_family_directory" >/dev/null
+printf '# 参照仓第二次改\n' >> "$language_family_directory/f-zh/install.sh"
+run_scripted "i18n-sync/连跑两次 --update 第二次照同步" 0 "共享部分已同步" "第二次改到了" -- \
+  bash -c 'bash "$1/f-zh/scripts/i18n-sync.sh" --update "$1"; update_exit_code=$?; tail -1 "$1/f-en/install.sh" > "$1/last-line"; grep -c 第二次改 "$1/last-line" > /dev/null && echo 第二次改到了; exit $update_exit_code' update_twice "$language_family_directory"
 
 language_family_directory="$temporary_directory/i18n-missing"; make_reference_and_translation_pair "$language_family_directory"
 rm -f "$language_family_directory/f-en/rules/a.md"                            # 少一篇译文
@@ -1120,6 +1273,20 @@ run_scripted "i18n-sync/只差字节码缓存不算共享部分不一致" 0 逐�
 language_family_directory="$temporary_directory/i18n-glossary"; make_reference_and_translation_pair "$language_family_directory"
 printf '多加一个词\n' >> "$language_family_directory/f-en/GLOSSARY.md"        # GLOSSARY 跨语言漂移
 run_scripted "i18n-sync/GLOSSARY 漂移" 1 共享部分与本仓不一致 -- bash "$language_family_directory/f-zh/scripts/i18n-sync.sh" "$language_family_directory"
+
+language_family_directory="$temporary_directory/i18n-i18n-drift"; make_reference_and_translation_pair "$language_family_directory"
+sed -i 's/^languages=.*/languages=en/; s/^reference=.*/reference=en/' "$language_family_directory/f-en/I18N"   # 译本仓的 I18N 被手改
+run_scripted "i18n-sync/译本仓 I18N 漂移" 1 "译本仓的 I18N 与本仓的不一致" -- bash "$language_family_directory/f-zh/scripts/i18n-sync.sh" "$language_family_directory"
+
+# 盖章盖到本仓自己的语言上，标记就写进了源文；不在 languages= 里的语言同样不收
+language_family_directory="$temporary_directory/i18n-stamp-self"; make_reference_and_translation_pair "$language_family_directory"
+git -C "$language_family_directory/f-zh" init -q   # 参照仓本来就是 git 仓：不是的话「找不到 git 仓」先拦下，测不到这一条
+cp "$language_family_directory/f-zh/rules/a.md" "$temporary_directory/i18n-stamp-self.before"
+run_scripted "i18n-sync/--stamp 本仓语言要拒且源文不动" 1 "是本仓自己的语言" "源文没动" -- \
+  bash -c 'bash "$1/f-zh/scripts/i18n-sync.sh" --stamp zh rules/a.md; stamp_exit_code=$?; cmp -s "$2" "$1/f-zh/rules/a.md" && echo 源文没动; exit $stamp_exit_code' stamp_self "$language_family_directory" "$temporary_directory/i18n-stamp-self.before"
+reference_package="$temporary_directory/i18n-stamp-undeclared/f-zh"; make_reference_package "$reference_package" f
+run_scripted "i18n-sync/--stamp 未声明的语言要拒" 1 "不在 I18N 的 languages=" -- \
+  bash "$reference_package/scripts/i18n-sync.sh" --stamp fr rules/a.md
 
 # 溯源标记不许压住文件本身的头，实测过的坑：
 # SKILL.md 的 frontmatter 被顶下去 → skill 安静地装不上。
@@ -1160,7 +1327,8 @@ run_scripted "i18n-sync/译本仓缺失" 1 找不到译本仓 -- bash "$language
 language_family_directory="$temporary_directory/stamp-no-file"; make_reference_and_translation_pair "$language_family_directory"
 run_scripted "i18n-sync/--stamp 不给篇目要拒绝" 1 "--stamp 没给篇目" -- bash "$language_family_directory/f-zh/scripts/i18n-sync.sh" --stamp en
 language_family_directory="$temporary_directory/stamp-no-repository"; make_reference_and_translation_pair "$language_family_directory"
-run_scripted "i18n-sync/--stamp 的语言仓不在要拒绝" 1 "找不到 git 仓" -- bash "$language_family_directory/f-zh/scripts/i18n-sync.sh" --stamp ja rules/a.md
+rm -rf "${language_family_directory:?}/f-en"   # 声明了的语言，仓却不在
+run_scripted "i18n-sync/--stamp 的语言仓不在要拒绝" 1 "找不到 git 仓" -- bash "$language_family_directory/f-zh/scripts/i18n-sync.sh" --stamp en rules/a.md
 language_family_directory="$temporary_directory/stamp-not-listed"; make_reference_and_translation_pair "$language_family_directory"
 run_scripted "i18n-sync/--stamp 不在清单里的篇目要拒绝" 1 "不在 MANIFEST.sha256 里" -- bash "$language_family_directory/f-zh/scripts/i18n-sync.sh" --stamp en rules/nope.md
 language_family_directory="$temporary_directory/stamp-no-translation"; make_reference_and_translation_pair "$language_family_directory"; rm -f "$language_family_directory/f-en/rules/a.md"
@@ -1265,6 +1433,14 @@ mod tests {
   mkdir -p "$crate_directory/.claude"
   printf '# 样本\n--all-features  # 样本：只登记这一趟，不带特性那一趟不跑\n' > "$crate_directory/.claude/clippy-feature-combinations"
   run_scripted "check/登记了特性组合就只跑登记的" 0 "clippy 通过（1 趟特性组合：--all-features）" -- bash "$SCRIPTS/check.sh" "$crate_directory"
+  # 项目根给相对路径：cd 进去之后登记文件照样读得到，不退回默认的两趟
+  run_scripted "check/项目根给相对路径照读登记" 0 "clippy 通过（1 趟特性组合：--all-features）" -- \
+    bash -c 'cd "$1" && bash "$2" check-clippy-default' check_relative_root "$temporary_directory" "$SCRIPTS/check.sh"
+  # cargo test 退 0 而留存输出的 tee 没写成：数出来的条数不可信，判红并说是哪一样
+  mkdir -p "$temporary_directory/check-broken-tee"
+  printf '#!/usr/bin/env bash\ncat\nexit 1\n' > "$temporary_directory/check-broken-tee/tee"; chmod +x "$temporary_directory/check-broken-tee/tee"
+  run_scripted "check/tee 没写成要红" 1 "cargo test 的输出没留全" -- \
+    env PATH="$temporary_directory/check-broken-tee:$PATH" bash "$SCRIPTS/check.sh" "$temporary_directory/check-ok"
   crate_directory="$temporary_directory/check-clippy-registered"; make_feature_crate "$crate_directory" 'feature = "extra"'
   mkdir -p "$crate_directory/.claude"; printf '# 样本\ndefault  # 样本：不带特性\n--features extra  # 样本：只在 extra 下才编进来的代码\n' > "$crate_directory/.claude/clippy-feature-combinations"
   run_scripted "check/登记的特性组合逐趟都跑" 1 "clippy 特性组合：default" "clippy 特性组合：--features extra" "（特性组合：--features extra；退出码" -- bash "$SCRIPTS/check.sh" "$crate_directory"
@@ -1524,8 +1700,15 @@ for environment_command in dirname python3; do
   printf '#!%s\nexec %q "$@"\n' "$(command -v bash)" "$(command -v "$environment_command")" > "$environment_bare_path/with-python/$environment_command"
 done
 cp "$environment_bare_path/with-python/dirname" "$environment_bare_path/without-python/dirname"; chmod +x "$environment_bare_path"/*/*
-run_scripted "env/缺 python3 时报出来" 78 "没有 python3" -- \
+run_scripted "env/缺 python3 和 awk 时先报 awk" 1 "缺 GNU awk" -- \
   env PATH="$environment_bare_path/without-python" "$(command -v bash)" "$SCRIPTS/env.sh"
+# 缺 python3 时别的项照查：只拿掉 python3，env.sh 要一路查完，在汇总里把 python3 记成缺失
+mkdir -p "$environment_bare_path/all-but-python"
+for environment_command in awk gawk dirname git sort head date sed locale grep cat tr sha256sum timeout cargo rustc shellcheck; do
+  if type -P "$environment_command" >/dev/null; then ln -s "$(type -P "$environment_command")" "$environment_bare_path/all-but-python/$environment_command"; fi
+done
+run_scripted "env/缺 python3 时别的项照查" 1 "python3 缺失" "sha256sum" "环境自检失败" -- \
+  env PATH="$environment_bare_path/all-but-python" "$(command -v bash)" "$SCRIPTS/env.sh"
 run_scripted "env/缺 GNU awk 时报出来" 1 "缺 GNU awk" -- \
   env PATH="$environment_bare_path/with-python" "$(command -v bash)" "$SCRIPTS/env.sh"
 
@@ -1576,7 +1759,8 @@ make_push_family() { # make_push_family <目录> [门禁判红的语言] [门禁
       # 验的这段时间里别的会话提交了：门禁跑到一半，仓里多出一个提交
       printf '#!/usr/bin/env bash\ngit -c user.name=selftest -c user.email=selftest@invalid commit -q --allow-empty -m 验的过程中又提交了一个\nexit 0\n' > "$language_repository/scripts/gate.sh"
     else
-      printf '#!/usr/bin/env bash\nexit 0\n' > "$language_repository/scripts/gate.sh"
+      # 绿桩也核一下拿到的项目根在不在：push-all 是 cd 进仓里再传项目根的，传的是相对路径就指不到
+      printf '#!/usr/bin/env bash\n[[ -d "${1:-.}" ]] || { echo "  桩门禁：找不到项目根 $1"; exit 1; }\nexit 0\n' > "$language_repository/scripts/gate.sh"
     fi
     printf 'family=fam\nthis=%s\nreference=zh\ndefault=en\nlanguages=zh ja en\n' "$language" > "$language_repository/I18N"
     echo 0.0.1 > "$language_repository/VERSION"
@@ -1666,6 +1850,18 @@ git -C "$push_family_directory/other-en" -c user.name=selftest -c user.email=sel
 git -C "$push_family_directory/other-en" push -q origin master
 run_scripted "push-all/推到一半被拒要报出已推的仓" 1 "en：推送失败" "已经推上去的：ja" -- \
   bash "$push_family_directory/fam-zh/scripts/push-all.sh"
+
+# 各语言仓所在目录给相对路径：各仓的门禁 cd 进仓里跑，相对路径照样找得到兄弟仓
+push_family_directory="$temporary_directory/push-relative"; make_push_family "$push_family_directory"
+run_scripted "push-all/目录给相对路径也三个一起推" 0 "3 个语言仓都推上去了" -- \
+  bash -c 'cd "$1" && bash fam-zh/scripts/push-all.sh .' push_relative "$push_family_directory"
+# 本仓的 this= 不在 languages= 里：本仓既没验也没记 HEAD，要在推任何一个仓之前就拒
+push_family_directory="$temporary_directory/push-this-undeclared"; make_push_family "$push_family_directory"
+sed -i 's/^languages=.*/languages=ja en/' "$push_family_directory/fam-zh/I18N"
+git -C "$push_family_directory/fam-zh" -c user.name=selftest -c user.email=selftest@invalid commit -qam 本仓的语言没声明
+run_scripted "push-all/本仓语言不在 languages 里就一个都不推" 1 "this=zh 不在 languages=" -- \
+  bash "$push_family_directory/fam-zh/scripts/push-all.sh"
+run_scripted "push-all/本仓语言没声明时三个远端都没动" 0 "远端对上本地的仓：0 个" -- "${remotes_state[@]}" "$push_family_directory" none
 
 # ── 汇总 ────────────────────────────────────────────────
 say ""

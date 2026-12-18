@@ -23,9 +23,11 @@ TOOL_USE_ID_IN_NOTIFICATION_RE = re.compile(r'<tool-use-id>([A-Za-z0-9_-]+)</too
 # 终止（skills/halt/SKILL.md）：调 halt 技能（可带 `<前缀>:`），或用户直接输入 /halt 斜杠命令
 HALT_SKILL = re.compile(r"^(?:[\w.-]+:)?halt$")
 HALT_COMMAND = re.compile(r"^\s*(?:<command-name>\s*)?/(?:[\w.-]+:)?halt(?:\s|<|$)")
-# 会话记录里也算一条用户提示、但不是用户直接输入的：别的会话的消息、后台任务的完成通知、系统通知。
+# 会话记录里也算一条用户提示、但不是用户直接输入的：别的会话的消息、子 agent 的消息、跨会话的送达与空闲通知、
+# 后台任务的完成通知、系统通知、本地命令的输出。
 # 「这一轮」从任何一条用户提示切（is_user_prompt）；「醒来」只认用户直接输入（is_direct_user_input）
-NOT_FROM_USER = re.compile(r"^\s*(?:<cross-session-message\b|<task-notification\b|\[SYSTEM NOTIFICATION|Another Claude session sent a message)")
+NOT_FROM_USER = re.compile(r"^\s*(?:<cross-session-message\b|<agent-message\b|\[Cross-session\b|<task-notification\b|\[SYSTEM NOTIFICATION"
+                           r"|<local-command-|Another Claude session sent a message)")
 
 
 def transcript_entries(transcript_path, must_contain):
@@ -191,7 +193,9 @@ def is_direct_user_input(text):
 
 
 def halted(transcript_path):
-    """最近一次用户直接输入之后，这个会话终止了没有：调过 halt 技能，或者那次直接输入就是 /halt。"""
+    """最近一次用户直接输入之后，这个会话终止了没有：调成了 halt 技能，或者那次直接输入就是 /halt。
+    halt 技能那次调用的结果标了 is_error（被钩子拒了、没执行成）的不算终止；压缩摘要那条记录不算用户输入。"""
+    failed_tool_use_ids = set()
     for line in lines_from_end(transcript_path):
         if '"user"' not in line and '"assistant"' not in line:
             continue
@@ -204,9 +208,17 @@ def halted(transcript_path):
         if entry.get('type') == 'assistant':
             for block in content_blocks(entry):
                 block_input = block.get('input') if isinstance(block.get('input'), dict) else {}
-                if block.get('type') == 'tool_use' and block.get('name') == 'Skill' and HALT_SKILL.match(str(block_input.get('skill') or '')):
+                if block.get('type') == 'tool_use' and block.get('name') == 'Skill' and HALT_SKILL.match(str(block_input.get('skill') or '')) \
+                        and block.get('id') not in failed_tool_use_ids:
                     return True
-        elif is_user_prompt(entry):
+            continue
+        # 从尾往前读，结果那条在调用那条之前读到
+        for block in content_blocks(entry):
+            if block.get('type') == 'tool_result' and block.get('is_error') is True and block.get('tool_use_id'):
+                failed_tool_use_ids.add(block['tool_use_id'])
+        if entry.get('isCompactSummary') is True:
+            continue
+        if is_user_prompt(entry):
             text = prompt_text(entry)
             if HALT_COMMAND.match(text):
                 return True
@@ -235,6 +247,22 @@ def current_turn_assistant_texts(transcript_path):
                     texts.append(block['text'])
     texts.reverse()
     return texts
+
+
+def agent_transcript_path(hook_input):
+    """子 agent 自己的会话记录：输入里的 agent_transcript_path；没有这一项时按主记录拼
+    `<transcript_path 去掉 .jsonl>/subagents/agent-<agent_id>.jsonl`（同 claude-hooks/handback-scratch-check.sh 的拼法）。
+    子 agent 里触发的 PreToolUse 只带 agent_id 与主记录的 transcript_path。文件不在是 None。"""
+    candidates = [hook_input.get('agent_transcript_path')]
+    main_transcript = hook_input.get('transcript_path')
+    agent_id = hook_input.get('agent_id')
+    if isinstance(main_transcript, str) and main_transcript.endswith('.jsonl') and isinstance(agent_id, str) and agent_id:
+        safe_agent_id = re.sub(r'[^A-Za-z0-9_-]', '_', agent_id)
+        candidates.append(os.path.join(main_transcript[:-len('.jsonl')], 'subagents', f'agent-{safe_agent_id}.jsonl'))
+    for candidate in candidates:
+        if isinstance(candidate, str) and os.path.isfile(candidate):
+            return candidate
+    return None
 
 
 def hook_input_object(hook_text):

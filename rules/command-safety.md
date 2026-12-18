@@ -69,7 +69,7 @@
 这几处的文件大小不反映内容。判空不空、有没有进程，读出内容再判：`[[ -n "$(< "$cgroup_directory/cgroup.procs")" ]]`；
 不用 `[ -s 文件 ]`、`stat` 的 `%s`、`find` 的 `-size` 与 `-empty`。
 
-`scripts/shell-lint.sh` 的 S8 判 shell 里这三种写法作用在字面以 `/proc/`、`/sys/` 开头、或文件名是 `cgroup.<名字>` 的路径上的；别的语言靠 review。
+`scripts/shell-lint.sh` 的 S8 判 shell 里这三种写法作用在字面是 `/proc`、`/sys` 或以 `/proc/`、`/sys/` 开头、或文件名是 `cgroup.<名字>` 的路径上的；别的语言靠 review。
 
 ## 子 shell 里的赋值传不回父进程
 
@@ -81,9 +81,9 @@
 `命令 | head` 之后的 `$?`、`命令 | grep 模式 && 后续动作`，判的都是管道最后一段。
 想判前一段，用 `${PIPESTATUS[0]}`，或者先把输出落到变量或文件里，判完退出码再处理。
 
-`scripts/shell-lint.sh` 的 S7 判：设了 `pipefail` 的脚本里以 `grep -q` 收尾的管道。改成先落到变量，再 `grep -q 模式 <<<"$变量"`。
+`scripts/shell-lint.sh` 的 S7 判：设了 `pipefail` 的脚本里以 `grep -q` 收尾的管道；脚本自己写的、它 source 的库设的都算设了。故意留着这个坑的那一行（弄坏开关要复现它）在行尾写 `# shell-lint:pipe-early-exit-intended <理由>`，理由至少 8 个字。改成先落到变量，再 `grep -q 模式 <<<"$变量"`。
 
-手敲的命令由钩子 `scripts/claude-hooks/pattern-process-guard.sh` 在执行前拒绝：管道末段是 `tail`、`head`、`sed` 这类只转输出的命令，后面又接 `&&`、`||` 或 `; … $?` 的（判据是 `scripts/pattern-process.py` 的 `PIPE_INTO_RELAY_FILTER`）；命令里写了 `pipefail` 或 `PIPESTATUS` 的不判。
+手敲的命令由钩子 `scripts/claude-hooks/pattern-process-guard.sh` 在执行前拒绝：管道末段是 `tail`、`head`、`sed` 这类只转输出的命令，后面又接 `&&`、`||`，或者 `;`、换行之后的下一条命令读 `$?` 的（判据是 `scripts/pattern-process.py` 的 `PIPE_INTO_RELAY_FILTER`）；命令里引号与注释之外写了 `pipefail`、或读了 `PIPESTATUS` 的不判。
 
 ## 测试镜像一律放临时目录
 

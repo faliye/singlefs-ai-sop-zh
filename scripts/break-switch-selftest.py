@@ -6,6 +6,8 @@
   环境变量里开着弄坏开关时按开关报；没开时判错就点名，再逐个开关另起子进程跑 `<脚本> --selftest`，
   要求退出码 1、输出里有「判错的样本：<点名的样本>（」。
 
+不是自证的用法（--check、--hook 这类）调 refuse_misused_break_switch：开关的值不在表里、或者不在自证里却设着，打 ✗ 与出路、退 2。
+
 不单独跑，由带 --selftest 与弄坏开关的 python 门禁与钩子按路径载入（preflight.py 的 load_package_module），函数照原名调；谁在用，grep `finish_selftest`。
 """
 import os
@@ -13,6 +15,23 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
+
+
+def refuse_misused_break_switch(environment_variable, break_switches, running_selftest, stream=None):
+    """弄坏开关的值不在表里、或者不在自证里却设着：打 ✗ 与出路，返回 2；没设、或者自证里设对了，返回 0。"""
+    stream = stream or sys.stdout
+    switch_name = os.environ.get(environment_variable, "")
+    if not switch_name:
+        return 0
+    if switch_name not in break_switches:
+        print(f"  ✗ {environment_variable} 的值不认：{switch_name}", file=stream)
+        print(f"     → 怎么办：只认 {'、'.join(break_switches)}；不是在自证里弄坏判据的话，不要设这个变量。", file=stream)
+        return 2
+    if not running_selftest:
+        print(f"  ✗ {environment_variable}={switch_name} 设着：弄坏开关只给 --selftest 用，开着它判出来的结论不作数", file=stream)
+        print(f"     → 怎么办：去掉这个环境变量（unset {environment_variable}）再跑。", file=stream)
+        return 2
+    return 0
 
 
 def report_under_break_switch(switch_name, misjudged_cases, case_count):

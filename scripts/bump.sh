@@ -58,6 +58,22 @@ for language in $LANGUAGES; do
     howto "所有声明的语言仓都要在场才能升版本，否则会升出互相不一致的几份。" \
           "先把缺的仓 clone 下来，或用 --root 指定它们所在的目录。"; exit 1; }
 done
+[[ -n "${LANGUAGES//[[:space:]]/}" ]] || die "I18N 里没有声明语言（languages= 那一行是空的或不在），一个仓都升不了" \
+  "在 $I18N_FILE 里补上 languages=<语言…>，写法见 README 的「多语言」一节。"
+# 新号要比每个语言仓现在的号都不旧，而且至少比一个仓新：全都已经是新号的是白跑，有仓比新号还新的是降级。
+# 升到一半断掉之后原样重跑算在内：还停在旧号的那几个仓比新号旧。
+languages_behind_count=0
+for language in $LANGUAGES; do
+  language_version="$(tr -d '[:space:]' < "$LANGUAGE_REPOSITORIES_PARENT/$FAMILY-$language/VERSION" 2>/dev/null || true)"
+  if [[ "$language_version" == "$NEW_VERSION" ]]; then continue; fi
+  if [[ -n "$language_version" ]] && newer_than "$language_version" "$NEW_VERSION"; then
+    die "$FAMILY-$language 现在是 $language_version，比要升到的 $NEW_VERSION 新：版本号不许降" \
+      "给一个比 $language_version 新的号，例： bash scripts/bump.sh <x.y.z>；号的新旧按 sort -V 比（0.0.9 比 0.0.10 旧）。"
+  fi
+  languages_behind_count=$((languages_behind_count+1))
+done
+[[ $languages_behind_count -gt 0 ]] || die "声明的语言仓都已经是 $NEW_VERSION，没有要升的" \
+  "要抬版本就给一个更新的号；只想重新生成清单，跑 bash scripts/manifest.sh --update。"
 bumped_count=0
 for language in $LANGUAGES; do
   language_repository="$LANGUAGE_REPOSITORIES_PARENT/$FAMILY-$language"

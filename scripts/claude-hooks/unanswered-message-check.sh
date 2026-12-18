@@ -16,6 +16,8 @@
 #
 #   unanswered-message-check.sh             从 stdin 读钩子的 JSON
 #   unanswered-message-check.sh --selftest  转给 unanswered-message.py --selftest：红绿样本、整条钩子路径、弄坏开关
-source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
+# 只 source preflight.sh 与 claude-hook-lib.sh：lib.sh 一 source 就查 gawk，判的时候用不上它
+source "$(dirname "${BASH_SOURCE[0]}")/../preflight.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/../claude-hook-lib.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
 exec_hook_judge unanswered-message.py "$@"

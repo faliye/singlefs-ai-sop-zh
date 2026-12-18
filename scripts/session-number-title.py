@@ -23,6 +23,8 @@
     没有自动标题取会话记录里第一条用户提示起的标题（提示标题），都没有就只写 `(编号)`。
   UserPromptSubmit：标题开头没有编号（被 /rename 改掉了）就补上；标题只有编号时，补上最新的自动标题，还没有自动标题就用这一次的提示起提示标题。
   提示标题：提示里成对的 <标签>…</标签> 去掉、空白并成一个空格，按显示宽度截到 PROMPT_TITLE_WIDTH（汉字算 2），用的是用户说话的语言。
+    不是用户直接输入的（别的会话与子 agent 的消息、跨会话与后台任务的通知，认法在 session-transcript.py 的 NOT_FROM_USER）不拿来起标题；
+    会话记录里取第一条提示时跳过这几种。
   编号后面的正文一旦写下就不换：自动标题后来变了、提示标题之后出了自动标题、用户自己起的标题，都只管编号。
 退出码：写了或不用写 0（要写时往标准输出打 hookSpecificOutput.sessionTitle）；取不到编号或输入不对 1（不拦，stderr 留一行原因）。
   UserPromptSubmit 上退 2 会挡掉用户的提示，所以这一道从不退 2。
@@ -65,6 +67,7 @@ BREAK_SWITCHES = {
     "collision-ignored": "算的号被别的会话占着就取下一对",
     "prompt-title-ignored": "只有编号时用提示起标题",
     "taken-number-kept": "默认名的号被更早的会话占着就换",
+    "relayed-prompt-titled": "别的会话的消息不起标题",
 }
 
 NUMBERED_TITLE = re.compile(r"^\(([^()\s]+)\)\s*(.*)$", re.S)
@@ -98,6 +101,8 @@ def display_width(character: str) -> int:
 def prompt_title(prompt) -> str:
     """用户提示起的标题：去掉成对的标签块、空白并成一个空格，按显示宽度截到 PROMPT_TITLE_WIDTH。"""
     if not isinstance(prompt, str):
+        return ""
+    if not SESSION_TRANSCRIPT.is_direct_user_input(prompt) and break_switch() != "relayed-prompt-titled":
         return ""
     text = " ".join(PAIRED_TAG.sub(" ", prompt).split())
     clipped, width = [], 0
@@ -273,11 +278,12 @@ def state_file(session_id: str) -> str:
 
 
 def first_prompt_in(transcript_path) -> str:
-    """会话记录里第一条用户提示（Claude Code 记成 last-prompt 那一类，第一条就是第一次提示）。"""
+    """会话记录里第一条用户直接输入的提示（Claude Code 记成 last-prompt 那一类，按先后排）；别的会话的消息、通知跳过。"""
     if not isinstance(transcript_path, str) or not os.path.isfile(transcript_path):
         return ""
     for entry in SESSION_TRANSCRIPT.transcript_entries(transcript_path, '"last-prompt"'):
-        if entry.get("type") == "last-prompt" and isinstance(entry.get("lastPrompt"), str):
+        if entry.get("type") == "last-prompt" and isinstance(entry.get("lastPrompt"), str) \
+                and SESSION_TRANSCRIPT.is_direct_user_input(entry["lastPrompt"]):
             return entry["lastPrompt"]
     return ""
 
@@ -362,6 +368,9 @@ PROMPT_TITLE_CASES = (
     ("按显示宽度截，汉字算 2", "一二三四五六七八九十" * 3, "一二三四五六七八九十" * 2),
     ("英文按 1 算", "a" * 50, "a" * 40),
     ("不是字符串起不出", None, ""),
+    ("别的会话的消息不起标题", 'Another Claude session sent a message:\n<cross-session-message from="uds:/x.sock">问一处</cross-session-message>', ""),
+    ("跨会话的空闲通知不起标题", '[Cross-session idle notice] "uds:/x.sock", went idle', ""),
+    ("提示里提到别的会话照样起标题", "看 [Cross-session idle notice]", "看 [Cross-session idle notice]"),
 )
 
 
@@ -419,7 +428,7 @@ def run_selftest_cases() -> list:
     return misjudged_cases
 
 
-HOOK_PATH_COUNT = 14
+HOOK_PATH_COUNT = 16
 
 
 def run_hook_cases() -> list:
@@ -468,6 +477,14 @@ def run_hook_cases() -> list:
                EXIT_PASS, f"({hashlib.sha256(b'p').hexdigest()[2:4]}) 里程碑5")
         expect("只有编号时用这一次的提示起标题", hook_json(hook_event_name="UserPromptSubmit", session_id="n", session_title="(c1)",
                                              prompt="<ide_selection>x</ide_selection>修改规则\n会话命名"), EXIT_PASS, "(c1) 修改规则 会话命名")
+        expect("只有编号时别的会话的消息不起标题", hook_json(hook_event_name="UserPromptSubmit", session_id="n2", session_title="(c2)",
+                                              prompt='[Cross-session idle notice] "uds:/x.sock", went idle'), EXIT_PASS, None)
+        relayed_first_transcript = os.path.join(scratch_directory, "relayed-first.jsonl")
+        with open(relayed_first_transcript, "w", encoding="utf-8") as handle:
+            for last_prompt in ("<agent-message from=\"a53\">做完了</agent-message>", "修改规则"):
+                handle.write(json.dumps({"type": "last-prompt", "lastPrompt": last_prompt, "sessionId": "m"}, ensure_ascii=False) + "\n")
+        expect("启动时跳过记录里别的会话的消息取第一条提示", hook_json(hook_event_name="SessionStart", source="startup", session_id="m", session_title="(c3)",
+                                                    transcript_path=relayed_first_transcript), EXIT_PASS, "(c3) 修改规则")
         titled_transcript = os.path.join(scratch_directory, "titled.jsonl")
         with open(titled_transcript, "w", encoding="utf-8") as handle:
             handle.write(json.dumps({"type": "ai-title", "aiTitle": "会话命名规则", "sessionId": "n"}, ensure_ascii=False) + "\n")

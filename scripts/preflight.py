@@ -298,22 +298,41 @@ def resolve_input_path(script_path, toplevel, declared_path):
     return os.path.normpath(os.path.join(toplevel or os.path.dirname(script_path), declared_path))
 
 
+def is_bytecode_cache(file_path):
+    return file_path.endswith('.pyc') or '__pycache__' in file_path.split(os.sep)
+
+
+def walked_input_files(path):
+    """照实走一遍这个路径下的文件。字节码缓存不算；带 CACHEDIR.TAG 的目录（cargo 的 target 这类编译缓存）整个不进，
+    登记的路径把它罩进去时不至于把整个编译目录读一遍。"""
+    if os.path.isfile(path):
+        return [] if is_bytecode_cache(path) else [path]
+    walked_files = []
+    for directory, subdirectories, file_names in os.walk(path):
+        subdirectories[:] = sorted(subdirectory_name for subdirectory_name in subdirectories
+                                   if subdirectory_name != '__pycache__'
+                                   and not os.path.isfile(os.path.join(directory, subdirectory_name, 'CACHEDIR.TAG')))
+        walked_files.extend(os.path.join(directory, file_name) for file_name in file_names if not is_bytecode_cache(file_name))
+    return walked_files
+
+
 def files_under(path, toplevel):
-    """这个输入路径下要算进指纹的文件：在 git 仓里、没被忽略时取 git 认的（跟踪的与没被忽略的未跟踪文件）；
-    被忽略的（装进项目的规范副本就是）或不在 git 仓里的，整个目录照实走一遍。"""
+    """这个输入路径下要算进指纹的文件：在 git 仓里、没被忽略时取 git 认的（跟踪的与没被忽略的未跟踪文件），
+    再加上登记路径底下被 .gitignore 忽略的文件（实验的数据、镜像常被忽略，它们变了一样是输入变了）；
+    被忽略的（装进项目的规范副本就是）或不在 git 仓里的，整个目录照实走一遍。两条路都不算字节码缓存。"""
     if toplevel:
         is_ignored = run_git(['-C', toplevel, 'check-ignore', '-q', '--', path]).returncode == 0
         if not is_ignored:
             ls_files_run = run_git(['-C', toplevel, 'ls-files', '-z', '-co', '--exclude-standard', '--', path], capture_output=True)
-            if ls_files_run.returncode == 0:
-                return sorted(os.path.join(toplevel, listed_path.decode()) for listed_path in ls_files_run.stdout.split(b'\0') if listed_path)
-    if os.path.isfile(path):
-        return [path]
-    walked_files = []
-    for directory, subdirectories, file_names in os.walk(path):
-        subdirectories[:] = sorted(subdirectory_name for subdirectory_name in subdirectories if subdirectory_name != '__pycache__')
-        walked_files.extend(os.path.join(directory, file_name) for file_name in file_names)
-    return sorted(walked_files)
+            # --directory 把整个被忽略的目录收成一条，下面自己走，好跳过字节码缓存与编译缓存
+            ignored_run = run_git(['-C', toplevel, 'ls-files', '-z', '-oi', '--exclude-standard', '--directory', '--', path], capture_output=True)
+            if ls_files_run.returncode == 0 and ignored_run.returncode == 0:
+                listed_files = [os.path.join(toplevel, listed_path.decode()) for listed_path in ls_files_run.stdout.split(b'\0') if listed_path]
+                for ignored_path in ignored_run.stdout.split(b'\0'):
+                    if ignored_path:
+                        listed_files.extend(walked_input_files(os.path.join(toplevel, ignored_path.decode().rstrip('/'))))
+                return sorted(listed_file for listed_file in listed_files if not is_bytecode_cache(listed_file))
+    return sorted(walked_input_files(path))
 
 
 def combined_inputs(declarations):
@@ -411,24 +430,49 @@ def load_package_module(module_name, file_name):
     return module
 
 
-# 解释器命令行里带一个值的选项：跳过选项时连它的值一起跳过，否则会把值当成脚本（bash -o pipefail script.sh）
-INTERPRETER_OPTIONS_TAKING_A_VALUE = {'-o', '+o', '-O', '+O', '--rcfile', '--init-file', '-W', '-X', '-Q'}
+# 解释器命令行里带一个值的选项，按 shell 与 python 两族分开：跳过选项时连它的值一起跳过，否则会把值当成脚本（bash -o pipefail script.sh）。
+# 两族的同一个字母意思不同：bash 的 -O 带值、python 的 -O 不带；python 的 -m 跑模块、bash 的 -m 只是个开关。
+SHELL_LONG_OPTIONS_TAKING_A_VALUE = {'--rcfile', '--init-file'}
+SHELL_OPTION_LETTERS_TAKING_A_VALUE = 'oO'
+SHELL_OPTION_LETTERS_RUNNING_NO_FILE = 'c'
+PYTHON_LONG_OPTIONS_TAKING_A_VALUE = {'--check-hash-based-pycs'}
+PYTHON_OPTION_LETTERS_TAKING_A_VALUE = 'WXQ'
+PYTHON_OPTION_LETTERS_RUNNING_NO_FILE = 'cm'
 
 
 def script_operand(arguments):
-    """解释器命令行里被当成脚本文件跑的那个参数；-c / -m 跑的是字符串或模块，返回 None。"""
+    """解释器命令行里被当成脚本文件跑的那个参数；-c（python 还有 -m）跑的是字符串或模块，返回 None。
+    短选项可以合写（bash -eo pipefail、python3 -Wonce、python3 -BWonce、python3 -Bc 代码）：逐个字母看，
+    遇到 -c / -m 就是不跑文件；遇到带值的字母，它后面还有字就是它的值，没有就把下一个参数当值跳过。"""
+    if os.path.basename(arguments[0]).startswith('python'):
+        long_options_taking_a_value = PYTHON_LONG_OPTIONS_TAKING_A_VALUE
+        letters_taking_a_value, letters_running_no_file = PYTHON_OPTION_LETTERS_TAKING_A_VALUE, PYTHON_OPTION_LETTERS_RUNNING_NO_FILE
+    else:
+        long_options_taking_a_value = SHELL_LONG_OPTIONS_TAKING_A_VALUE
+        letters_taking_a_value, letters_running_no_file = SHELL_OPTION_LETTERS_TAKING_A_VALUE, SHELL_OPTION_LETTERS_RUNNING_NO_FILE
     argument_index = 1
     while argument_index < len(arguments):
         argument = arguments[argument_index]
         if argument == '--':
             return arguments[argument_index + 1] if argument_index + 1 < len(arguments) else None
-        if argument in INTERPRETER_OPTIONS_TAKING_A_VALUE:
+        if argument == '-':
+            return None   # 从标准输入读脚本
+        if argument in long_options_taking_a_value:
             argument_index += 2
             continue
-        if argument.startswith('-') or argument.startswith('+'):
-            if argument == '-m' or (not argument.startswith('--') and 'c' in argument[1:]):
-                return None
+        if argument.startswith('--'):
             argument_index += 1
+            continue
+        if len(argument) > 1 and argument[0] in '-+':
+            option_letters = argument[1:]
+            value_is_next_argument = False
+            for letter_position, letter in enumerate(option_letters):
+                if letter in letters_running_no_file:
+                    return None
+                if letter in letters_taking_a_value:
+                    value_is_next_argument = letter_position == len(option_letters) - 1
+                    break
+            argument_index += 2 if value_is_next_argument else 1
             continue
         return argument
     return None

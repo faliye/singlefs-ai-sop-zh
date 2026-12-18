@@ -16,13 +16,19 @@
   ① 这个循环在读子进程输出：`for … in <表达式>` 的表达式或 `while` 的条件里有 `.lines()`、`.read_line(`、`.read_until(`，
      或者有一个在同一函数里用 `let` 绑到 `….lines()` 迭代器上的名字；`loop` 的循环体里有 `.read_line(`、`.read_until(`、
      `.lines().next()` 或那个名字的 `.next()`。并且最内层的 fn 里出现 `Stdio::piped()`、`.stdout.take()`、`.stderr.take()`、
-     `child.stdout`、`ChildStdout`、`ChildStderr` 之一；或者这个 fn 在同一文件里被一个带这些标记的 fn 调用，
+     `child.stdout`、`ChildStdout`、`ChildStderr` 之一（`child` 换成同一函数里经 `let` 绑到 `.spawn(` 上的名字、或类型是 `Child` 的参数名也算）；
+     或者这个 fn 在同一文件里被一个带这些标记的 fn 调用，
      实参里出现了输出流标记（上面除 `Stdio::piped()` 外那几个）、或出现了调用方经 `let` 从输出流派生出来的名字（只传一层）。
+     子进程已经跑完、输出整份读进来了的不算读子进程输出：循环头里出现经 `let` 从 `wait_with_output(`、`.output(` 派生出来的名字，
+     或者在 `.read_to_string(&mut 名字)`、`.read_to_end(&mut 名字)` 里读满的名字（以及从它们再经 `let` 派生的名字）。
   ② 循环头加循环体里同时有取时间（`.elapsed(`、`Instant::now(`、`SystemTime::now(`）与输出（`println!`、`print!`、`eprintln!`、
      `eprint!`、`writeln!`、`write!`、`.emit(`、`.write_all(`、`.flush(`）⇒ 红。
 判据（Python，用 ast 解析，字符串里的代码不算）：`for` 的迭代对象里有 `<进程>.stdout` 或 `.stderr`（`sys.stdout` 不算），
-  或 `while` 里调了 `<进程>.stdout.readline()`；循环头加循环体里同时调了 `time.monotonic`、`time.perf_counter`、`time.time`
-  （含 `_ns` 版与 from-import 进来的裸名）与 `print(`、`.write(`、`.writelines(`、`.flush(` ⇒ 红。
+  或 `while` 里调了 `<进程>.stdout.readline()`；同一文件里经赋值从它们派生的名字（`child_output = process.stdout`）也算。
+  整份读完的不算：`.stdout` 后面接着 `.read(`、`.readlines(`、`.splitlines(`、`.decode(` 这类（WHOLE_READ_METHODS），
+  或者 `.stdout` 属于 `subprocess.run(...)` 的返回值（赋给了一个名字再取 `.stdout` 的也算）。
+  循环头加循环体里同时调了 `time.monotonic`、`time.perf_counter`、`time.time`（含 `_ns` 版、`import time as 别名` 的别名，
+  与 from-import 进来的裸名，`as` 改了名的照认）与 `print(`、`.write(`、`.writelines(`、`.flush(` ⇒ 红。
 豁免：循环头那一行或上一行写 `// relay-timing-lint:allow <理由>`（Python 写 `# relay-timing-lint:allow <理由>`），理由为空判红。
 
 够不着的写法（不判，不等于通过）：
@@ -30,16 +36,19 @@
   - 子进程输出跨文件传进另一个函数，或者传了两层以上（起子进程的函数传给辅助函数、辅助函数再传给下一层），而最里面那个函数自己没有子进程标记；
     输出流不经 `let` 而经结构体字段、闭包捕获或 `if let` / `match` 绑定传出去的，也认不出；
   - 读线程把行经通道送出、收的那一侧一边取时间一边打印：收的一侧不认作读子进程输出；
-  - `loop` 套着内层循环时，外层与内层可能各报一次；宏展开出来的循环；shell 装置（`while read` 配 `date`）不查。
+  - `loop` 套着内层循环时，外层与内层可能各报一次；宏展开出来的循环；shell 装置（`while read` 配 `date`）不查；
+  - Python 里输出流的别名经属性、容器、函数参数传出去的（`self.stream = process.stdout`、传给另一个函数再迭代），认不出；
+  - 解析不了、读不出的文件（逐个照「只跑了一部分」报给 gate.sh）。
 
 扫哪些：仓根下的每个顶层目录，SKIP_DIRECTORIES（.git、node_modules、target、fixtures）与点开头的不扫，点开头里 `.claude` 起头的照扫；
 往下走时 SKIPPED_DIRECTORY_NAMES（.git、target、node_modules、__pycache__）不进。
 不扫：项目根 `.claude/doc-lint-exclude` 登记的目录，那是原样保存的证据，门禁不许逼人回去改原件
 ，清单与 doc-lint 读的是同一份；没扫的文件数与解析不了的文件在统计里现算报出。
 
-RELAY_TIMING_LINT_IGNORE_OUTPUT=1 强制走「只看取时间、不看输出调用」的弱判据，--selftest 在它下面必须判红。
+RELAY_TIMING_LINT_IGNORE_OUTPUT=1 强制走「只看取时间、不看输出调用」的弱判据，--selftest 在它下面必须判红；
+设成别的值、或 --check 时设着，都拒绝退 2。
 
-退出码：0 通过；1 有红（或自证失败）；2 参数问题；77 一个 .rs / .py 都没扫到，本轮无对象可判。
+退出码：0 通过；1 有红（或自证失败）；2 参数问题（仓库根不在、弱判据开关设错）；77 一个 .rs / .py 都没扫到，本轮无对象可判。
 """
 from __future__ import annotations
 
@@ -85,9 +94,15 @@ RUST_LINES_ITERATOR = re.compile(r"\.\s*lines\s*\(\s*\)")
 RUST_ITERATOR_CONSUMER = re.compile(
     r"\.\s*(?:collect|count|last|nth|next|find|find_map|fold|for_each|any|all|position|max|min|sum)\b"
 )
+RUST_SPAWN_CALL = re.compile(r"\.\s*spawn\s*\(")
+RUST_CHILD_PARAMETER = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*:\s*&?\s*(?:mut\s+)?(?:std\s*::\s*process\s*::\s*)?Child\b")
+RUST_WHOLE_OUTPUT_CALL = re.compile(r"\.\s*(?:wait_with_output|output)\s*\(")
+RUST_READ_TO_END_TARGET = re.compile(r"\.\s*read_to_(?:string|end)\s*\(\s*&\s*mut\s+([A-Za-z_][A-Za-z0-9_]*)")
 
 PYTHON_TIMING_ATTRIBUTES = {"monotonic", "perf_counter", "time", "monotonic_ns", "perf_counter_ns", "time_ns"}
-PYTHON_TIMING_BARE_NAMES = {"monotonic", "perf_counter", "monotonic_ns", "perf_counter_ns"}
+PYTHON_TIMING_BARE_NAMES = {"monotonic", "perf_counter", "monotonic_ns", "perf_counter_ns", "time_ns"}
+# 输出流后面接着这些方法：整份读完再用，不是边读边转
+WHOLE_READ_METHODS = {"read", "readlines", "splitlines", "decode", "split", "strip", "rstrip", "lstrip"}
 PYTHON_OUTPUT_ATTRIBUTES = {"write", "writelines", "flush"}
 
 RELAY_TIMING_REMEDY = (
@@ -114,6 +129,7 @@ class ScanResult:
     frozen_file_counts: dict
     unparsable_files: list
     child_output_loops: list
+    unreadable_paths: list = dataclasses.field(default_factory=list)
 
 
 class FunctionSpan(NamedTuple):
@@ -124,6 +140,22 @@ class FunctionSpan(NamedTuple):
 
 def weak_mode_enabled() -> bool:
     return os.environ.get(WEAK_MODE_ENVIRONMENT_VARIABLE) == "1"
+
+
+def weak_mode_refusal(running_selftest: bool) -> int:
+    """弱判据开关设成了别的值、或者不在自证里却设着：打 ✗ 与出路，返回 2；没问题返回 0。"""
+    weak_mode_value = os.environ.get(WEAK_MODE_ENVIRONMENT_VARIABLE, "")
+    if not weak_mode_value:
+        return 0
+    if weak_mode_value != "1":
+        print(f"  ✗ {WEAK_MODE_ENVIRONMENT_VARIABLE} 的值不认：{weak_mode_value}")
+        print("     → 怎么办：只认 1；不是在自证里弄坏判据的话，不要设这个变量。")
+        return 2
+    if not running_selftest:
+        print(f"  ✗ {WEAK_MODE_ENVIRONMENT_VARIABLE}=1 设着：弱判据只给 --selftest 用，开着它判出来的结论不作数")
+        print(f"     → 怎么办：去掉这个环境变量（unset {WEAK_MODE_ENVIRONMENT_VARIABLE}）再跑 --check。")
+        return 2
+    return 0
 
 
 def allow_reason_near(raw_lines: list, line_number: int) -> Optional[str]:
@@ -197,6 +229,45 @@ def rust_lines_bound_names(function_text: str) -> set:
     return bound_names
 
 
+def let_derived_names(bindings: list, seed_names: set, seeds_initializer) -> set:
+    """经 let 派生的名字：初值让 seeds_initializer 认出来的、或者提到已有名字的，一直加到不再变。"""
+    derived_names = set(seed_names)
+    names_grew = True
+    while names_grew:  # 至多每个 let 加一次名字，轮数不超过 let 的个数加一
+        names_grew = False
+        for bound_name, initializer in bindings:
+            if bound_name not in derived_names and (seeds_initializer(initializer) or mentions_any_name(initializer, derived_names)):
+                derived_names.add(bound_name)
+                names_grew = True
+    return derived_names
+
+
+def child_handle_names(function_text: str) -> set:
+    """子进程句柄的名字：经 let 绑到 `.spawn(` 上的，与类型是 Child 的参数。"""
+    handle_names = {match.group(1) for match in RUST_CHILD_PARAMETER.finditer(function_text)}
+    handle_names.update(binding.group(1) for binding in RUST_LET_BINDING.finditer(function_text)
+                        if RUST_SPAWN_CALL.search(binding.group(2)))
+    return handle_names
+
+
+def child_stream_marker_in(text: str, handle_names: set) -> bool:
+    """text 里有没有子进程输出流：固定的几种写法，或者 `<句柄名>.stdout`、`<句柄名>.stderr`。"""
+    if RUST_CHILD_STREAM_MARKER.search(text):
+        return True
+    return any(re.search(r"\b" + re.escape(name) + r"\s*\.\s*std(?:out|err)\b", text) for name in handle_names)
+
+
+def child_process_marker_in(function_text: str) -> bool:
+    return bool(RUST_CHILD_PROCESS_MARKER.search(function_text)) or child_stream_marker_in(function_text, child_handle_names(function_text))
+
+
+def whole_output_names(function_text: str) -> set:
+    """子进程跑完、输出整份读进来的名字：经 let 从 wait_with_output( / .output( 派生的，read_to_string / read_to_end 读满的，再往下派生的。"""
+    bindings = [(binding.group(1), binding.group(2)) for binding in RUST_LET_BINDING.finditer(function_text)]
+    read_to_end_targets = {match.group(1) for match in RUST_READ_TO_END_TARGET.finditer(function_text)}
+    return let_derived_names(bindings, read_to_end_targets, lambda initializer: bool(RUST_WHOLE_OUTPUT_CALL.search(initializer)))
+
+
 def mentions_any_name(text: str, candidate_names: set) -> Optional[str]:
     for name in sorted(candidate_names):
         if re.search(r"\b" + re.escape(name) + r"\b", text):
@@ -227,23 +298,16 @@ def functions_receiving_child_output(masked: str, function_spans: list) -> dict:
     receivers = {}
     for caller_name, caller_start, caller_end in function_spans:
         caller_text = masked[caller_start:caller_end + 1]
-        if not RUST_CHILD_PROCESS_MARKER.search(caller_text):
+        if not child_process_marker_in(caller_text):
             continue
+        handle_names = child_handle_names(caller_text)
         bindings = [(binding.group(1), binding.group(2)) for binding in RUST_LET_BINDING.finditer(caller_text)]
-        child_stream_names = set()
-        child_stream_names_grew = True
-        while child_stream_names_grew:  # 至多每个 let 加一次名字，轮数不超过 let 的个数加一
-            child_stream_names_grew = False
-            for bound_name, initializer in bindings:
-                if bound_name not in child_stream_names and (
-                        RUST_CHILD_STREAM_MARKER.search(initializer) or mentions_any_name(initializer, child_stream_names)):
-                    child_stream_names.add(bound_name)
-                    child_stream_names_grew = True
+        child_stream_names = let_derived_names(bindings, set(), lambda initializer: child_stream_marker_in(initializer, handle_names))
         for callee_name in sorted(function_names - {caller_name}):
             for call_match in re.finditer(r"\b" + re.escape(callee_name) + r"\s*(?:::\s*<[^()]*>\s*)?\(", caller_text):
                 open_parenthesis = call_match.end() - 1
                 arguments = caller_text[open_parenthesis:matching_close_parenthesis(caller_text, open_parenthesis) + 1]
-                if RUST_CHILD_STREAM_MARKER.search(arguments) or mentions_any_name(arguments, child_stream_names):
+                if child_stream_marker_in(arguments, handle_names) or mentions_any_name(arguments, child_stream_names):
                     receivers.setdefault(callee_name, caller_name)
     return receivers
 
@@ -285,13 +349,18 @@ def analyze_rust(relative_path: str, source: str) -> list:
         close_index = matching_close_brace(masked, open_index)
         body = masked[open_index:close_index + 1]
         bound_names = rust_lines_bound_names(function_text)
+        finished_output_names = whole_output_names(function_text)
         if keyword == "for":
             in_match = RUST_IN_KEYWORD.search(header)
             if in_match is None:
                 continue  # `impl Trait for Type {` 之类，不是 for 循环
             iterated_expression = header[in_match.end():]
+            if mentions_any_name(iterated_expression, finished_output_names) and not RUST_CHILD_STREAM_MARKER.search(iterated_expression):
+                continue  # 子进程的输出已经整份读进来了，循环的是读完的文字
             reads_lines = bool(RUST_READ_CALL_IN_LOOP_HEADER.search(iterated_expression)) or mentions_any_name(iterated_expression, bound_names) is not None
         elif keyword == "while":
+            if mentions_any_name(header, finished_output_names) and not RUST_CHILD_STREAM_MARKER.search(header):
+                continue
             reads_lines = bool(RUST_READ_CALL_IN_LOOP_HEADER.search(header)) or mentions_any_name(header, bound_names) is not None
         else:
             reads_lines = bool(RUST_READ_CALL_IN_LOOP_BODY.search(body)) or any(
@@ -299,13 +368,14 @@ def analyze_rust(relative_path: str, source: str) -> list:
             )
         if not reads_lines:
             continue
-        if not RUST_CHILD_PROCESS_MARKER.search(function_text) and innermost_name not in receivers:
+        has_child_process_marker = child_process_marker_in(function_text)
+        if not has_child_process_marker and innermost_name not in receivers:
             continue
         loop_text = masked[keyword_start:close_index + 1]
         timing_match = RUST_TIMING_CALL.search(loop_text)
         output_match = RUST_OUTPUT_CALL.search(loop_text)
         line_number = masked.count("\n", 0, keyword_start) + 1
-        passed_from = receivers.get(innermost_name) if not RUST_CHILD_PROCESS_MARKER.search(function_text) else None
+        passed_from = receivers.get(innermost_name) if not has_child_process_marker else None
         loop_head = collapse_whitespace(source[keyword_start:open_index + 1])
         child_output_loops.append(ChildOutputLoop(
             relative_path=relative_path,
@@ -323,23 +393,82 @@ def is_process_stream_attribute(node: ast.AST) -> bool:
             and not (isinstance(node.value, ast.Name) and node.value.id == "sys"))
 
 
-def contains_process_stream(node: ast.AST) -> bool:
-    return any(is_process_stream_attribute(child) for child in ast.walk(node))
+def is_subprocess_run_call(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "run"
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess")
 
 
-def is_process_readline_call(node: ast.AST) -> bool:
-    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "readline"
-            and contains_process_stream(node.func.value))
+class PythonStreams:
+    """一份 Python 文件里哪些表达式是还在读的子进程输出流：`<进程>.stdout`、`.stderr` 与经赋值派生的别名；
+    整份读完的（后面接 WHOLE_READ_METHODS、属于 subprocess.run 的返回值）不算。"""
+
+    def __init__(self, syntax_tree: ast.AST):
+        self.parents = {child: parent for parent in ast.walk(syntax_tree) for child in ast.iter_child_nodes(parent)}
+        assignments = [node for node in ast.walk(syntax_tree) if isinstance(node, ast.Assign)]
+        self.run_result_names = {target.id for node in assignments if is_subprocess_run_call(node.value)
+                                 for target in node.targets if isinstance(target, ast.Name)}
+        self.alias_names = set()
+        aliases_grew = True
+        while aliases_grew:  # 至多每个赋值加一次名字
+            aliases_grew = False
+            for node in assignments:
+                if not self.is_stream_valued(node.value):
+                    continue
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id not in self.alias_names:
+                        self.alias_names.add(target.id)
+                        aliases_grew = True
+
+    def is_live_stream(self, node: ast.AST) -> bool:
+        if is_process_stream_attribute(node):
+            owner = node.value
+            if is_subprocess_run_call(owner) or (isinstance(owner, ast.Name) and owner.id in self.run_result_names):
+                return False
+        elif not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in self.alias_names):
+            return False
+        parent = self.parents.get(node)
+        return not (isinstance(parent, ast.Attribute) and parent.attr in WHOLE_READ_METHODS)
+
+    def is_stream_valued(self, node: ast.AST) -> bool:
+        """赋出去的值本身还是一条流：流自己，或者把流包一层的调用（`io.TextIOWrapper(流)`、`iter(流.readline, "")`）。
+        在流上调方法（`流.readline()`）得到的是读出来的内容，不是流。"""
+        if self.is_live_stream(node):
+            return True
+        if not isinstance(node, ast.Call):
+            return False
+        if isinstance(node.func, ast.Attribute) and self.contains_live_stream(node.func.value):
+            return False
+        return any(self.contains_live_stream(argument) for argument in list(node.args) + [keyword.value for keyword in node.keywords])
+
+    def contains_live_stream(self, node: ast.AST) -> bool:
+        return any(self.is_live_stream(child) for child in ast.walk(node))
+
+    def is_readline_call(self, node: ast.AST) -> bool:
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "readline"
+                and self.contains_live_stream(node.func.value))
 
 
-def python_timing_label(call_node: ast.Call) -> Optional[str]:
-    callee = call_node.func
-    if isinstance(callee, ast.Attribute) and isinstance(callee.value, ast.Name) and callee.value.id == "time" \
-            and callee.attr in PYTHON_TIMING_ATTRIBUTES:
-        return f"time.{callee.attr}("
-    if isinstance(callee, ast.Name) and callee.id in PYTHON_TIMING_BARE_NAMES:
-        return f"{callee.id}("
-    return None
+def python_timing_names(syntax_tree: ast.AST) -> tuple:
+    """→ (time 模块在这份文件里叫什么, 取时间的裸名)：`import time as 别名` 的别名、`from time import X as Y` 的 Y 都算。"""
+    module_names, bare_names = {"time"}, set(PYTHON_TIMING_BARE_NAMES)
+    for node in ast.walk(syntax_tree):
+        if isinstance(node, ast.Import):
+            module_names.update(alias.asname for alias in node.names if alias.name == "time" and alias.asname)
+        elif isinstance(node, ast.ImportFrom) and node.module == "time":
+            bare_names.update(alias.asname or alias.name for alias in node.names if alias.name in PYTHON_TIMING_ATTRIBUTES)
+    return module_names, bare_names
+
+
+def python_timing_label_of(module_names: set, bare_names: set):
+    def python_timing_label(call_node: ast.Call) -> Optional[str]:
+        callee = call_node.func
+        if isinstance(callee, ast.Attribute) and isinstance(callee.value, ast.Name) and callee.value.id in module_names \
+                and callee.attr in PYTHON_TIMING_ATTRIBUTES:
+            return f"{callee.value.id}.{callee.attr}("
+        if isinstance(callee, ast.Name) and callee.id in bare_names:
+            return f"{callee.id}("
+        return None
+    return python_timing_label
 
 
 def python_output_label(call_node: ast.Call) -> Optional[str]:
@@ -364,11 +493,13 @@ def first_call_label(searched_nodes: list, label_of_call) -> Optional[str]:
 def analyze_python(relative_path: str, source: str) -> list:
     syntax_tree = ast.parse(source)
     raw_lines = source.split("\n")
+    streams = PythonStreams(syntax_tree)
+    python_timing_label = python_timing_label_of(*python_timing_names(syntax_tree))
     child_output_loops = []
     for node in ast.walk(syntax_tree):
-        if isinstance(node, (ast.For, ast.AsyncFor)) and contains_process_stream(node.iter):
+        if isinstance(node, (ast.For, ast.AsyncFor)) and streams.contains_live_stream(node.iter):
             scanned_roots = [node.iter] + list(node.body)
-        elif isinstance(node, ast.While) and any(is_process_readline_call(child) for child in ast.walk(node)):
+        elif isinstance(node, ast.While) and any(streams.is_readline_call(child) for child in ast.walk(node)):
             scanned_roots = [node.test] + list(node.body)
         else:
             continue
@@ -402,7 +533,7 @@ def scan(repository_root: pathlib.Path) -> ScanResult:
             continue
         scanned_file_count += 1
         child_output_loops.extend(file_child_output_loops)
-    return ScanResult(scanned_file_count, source_walk.frozen_file_counts, unparsable_files, child_output_loops)
+    return ScanResult(scanned_file_count, source_walk.frozen_file_counts, unparsable_files, child_output_loops, source_walk.unreadable_paths)
 
 
 def is_hit(child_output_loop: ChildOutputLoop) -> bool:
@@ -415,6 +546,10 @@ def run(repository_root: pathlib.Path) -> int:
     scan_result = scan(repository_root)
     if weak_mode_enabled():
         print(f"  ! {WEAK_MODE_ENVIRONMENT_VARIABLE}=1：弱判据，只看取时间、不看输出调用（自证专用，门禁里不许设）")
+    for relative_path in scan_result.unparsable_files:
+        SOURCE_FILES.report_not_run(f"转发计时：{relative_path} 解析不了（语法错或不是 UTF-8），里面的循环没判；修好它再跑")
+    for relative_path in scan_result.unreadable_paths:
+        SOURCE_FILES.report_not_run(f"转发计时：{relative_path} 不是普通文件（坏软链接这类），没读；换成普通文件或删掉再跑")
     flagged_loops = [loop for loop in scan_result.child_output_loops if is_hit(loop)]
     exempted = [loop for loop in flagged_loops if loop.allow_reason]
     unexempted = [loop for loop in flagged_loops if loop.allow_reason is None]
@@ -422,6 +557,8 @@ def run(repository_root: pathlib.Path) -> int:
     frozen_text = "、".join(f"{directory} 里 {skipped_file_count} 个（冻结证据）" for directory, skipped_file_count in scan_result.frozen_file_counts.items())
     unparsable_text = f"解析不了的 {len(scan_result.unparsable_files)} 个" + (
         "（" + "、".join(scan_result.unparsable_files) + "）" if scan_result.unparsable_files else "")
+    if scan_result.unreadable_paths:
+        unparsable_text += f"、不是普通文件的 {len(scan_result.unreadable_paths)} 个（" + "、".join(scan_result.unreadable_paths) + "）"
     statistics = (f"扫了 {scan_result.scanned_file_count} 个文件、{len(scan_result.child_output_loops)} 个读子进程输出的循环、"
                   f"豁免 {len(exempted)} 处；没扫：{'、'.join(part for part in (frozen_text, unparsable_text) if part)}")
     if scan_result.scanned_file_count == 0:
@@ -723,6 +860,85 @@ def read_process_io_counters_with_timestamps():
             print(time.perf_counter() - started, line, end="")
 '''
 
+RUST_WHOLE_OUTPUT_THEN_RELAY = """use std::io::Read;
+use std::process::{Command, Stdio};
+use std::time::Instant;
+
+fn run_child_then_relay_whole_output() {
+    let started = Instant::now();
+    let child = Command::new("child-binary").stdout(Stdio::piped()).spawn().expect("子进程起得来");
+    let output = child.wait_with_output().expect("子进程收得了尾");
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        println!("{} {line}", started.elapsed().as_nanos());
+    }
+}
+
+fn read_to_string_then_relay() {
+    let started = Instant::now();
+    let mut child = Command::new("child-binary").stdout(Stdio::piped()).spawn().expect("子进程起得来");
+    let mut text = String::new();
+    child.stdout.take().expect("有 stdout").read_to_string(&mut text).expect("读得完");
+    for line in text.lines() {
+        println!("{} {line}", started.elapsed().as_nanos());
+    }
+}
+"""
+
+RUST_CHILD_HANDLE_NOT_NAMED_CHILD = """use std::io::{BufRead, BufReader};
+use std::process::Child;
+use std::time::Instant;
+
+fn relay_worker_lines(worker: &mut Child, started: Instant) {
+    for line in BufReader::new(worker.stdout.as_mut().expect("有 stdout")).lines() {
+        println!("{} {}", started.elapsed().as_nanos(), line.expect("读得出一行"));
+    }
+}
+"""
+
+PYTHON_ALIAS_AND_RENAMED_CLOCKS = """import subprocess
+from time import time_ns
+from time import monotonic as clock
+
+
+def relay_through_alias():
+    process = subprocess.Popen(["child-binary"], stdout=subprocess.PIPE, text=True)
+    child_output = process.stdout
+    for line in child_output:
+        print(time_ns(), line, end="")
+
+
+def relay_with_renamed_clock():
+    process = subprocess.Popen(["child-binary"], stdout=subprocess.PIPE, text=True)
+    for line in process.stdout:
+        print(clock(), line, end="")
+"""
+
+PYTHON_WHOLE_OUTPUT_THEN_RELAY = """import subprocess
+import time
+
+
+def run_then_relay():
+    started = time.monotonic()
+    completed = subprocess.run(["child-binary"], capture_output=True, text=True)
+    for line in completed.stdout.splitlines():
+        print(time.monotonic() - started, line)
+    for line in subprocess.run(["child-binary"], capture_output=True, text=True).stdout.splitlines():
+        print(time.monotonic() - started, line)
+
+
+def popen_read_all_then_relay():
+    started = time.monotonic()
+    process = subprocess.Popen(["child-binary"], stdout=subprocess.PIPE, text=True)
+    whole_output = process.stdout.read()
+    process.wait()
+    for line in whole_output.splitlines():
+        print(time.monotonic() - started, line)
+    first_line = process.stdout.readline()
+    for character in first_line:
+        print(time.monotonic() - started, character)
+"""
+
 SELFTEST_CASES = [
     ("旧写法：读一行、打时间戳、转打，再读下一行（照那个实验的来宾程序）",
      {"research/sample/src/relay.rs": RUST_RELAY_WHILE_READING},
@@ -784,6 +1000,19 @@ SELFTEST_CASES = [
       "crates/sample/src/relay.rs": RUST_READ_ALL_THEN_RELAY},
      "exit=0\nwant=扫了 1 个文件、1 个读子进程输出的循环、豁免 0 处；"
      "没扫：research/prompts 里 1 个（冻结证据）、research/results 里 1 个（冻结证据）、解析不了的 1 个（research/scripts/broken.py）"),
+    ("子进程跑完、输出整份读进来之后再按行打印（wait_with_output 与 read_to_string）",
+     {"research/sample/src/whole.rs": RUST_WHOLE_OUTPUT_THEN_RELAY},
+     "exit=0\nwant=扫了 1 个文件、0 个读子进程输出的循环、豁免 0 处"),
+    ("子进程句柄不叫 child：类型是 Child 的参数",
+     {"research/sample/src/worker.rs": RUST_CHILD_HANDLE_NOT_NAMED_CHILD},
+     "exit=1\nwant=research/sample/src/worker.rs:6\nwant=扫了 1 个文件、1 个读子进程输出的循环、豁免 0 处"),
+    ("Python 输出流的别名、from-import 的 time_ns 与改了名的 monotonic",
+     {"research/scripts/alias.py": PYTHON_ALIAS_AND_RENAMED_CLOCKS},
+     "exit=1\nwant=research/scripts/alias.py:9\nwant=取时间 time_ns(  输出 print(\n"
+     "want=research/scripts/alias.py:15\nwant=取时间 clock(  输出 print(\nwant=扫了 1 个文件、2 个读子进程输出的循环、豁免 0 处"),
+    ("Python subprocess.run 的输出、read() 读完的输出、读出来的一行，都不是在读流",
+     {"research/scripts/whole.py": PYTHON_WHOLE_OUTPUT_THEN_RELAY},
+     "exit=0\nwant=扫了 1 个文件、0 个读子进程输出的循环、豁免 0 处"),
     ("一个 .rs / .py 都没有",
      {"research/notes.md": "没有源码\n"},
      "exit=77\nwant=本轮无对象可判"),
@@ -827,6 +1056,8 @@ def run_selftest_cases() -> int:
 
 
 def selftest() -> int:
+    # 样本里有解析不了的文件，run() 会报「本次未跑」：不许记到外层门禁的账上
+    os.environ.pop("GATE_NOT_RUN_FILE", None)
     if run_selftest_cases() != 0:
         return 1
     if weak_mode_enabled():
@@ -848,14 +1079,12 @@ def selftest() -> int:
 
 
 def main(arguments: list) -> int:
+    if weak_mode_refusal(arguments == ["--selftest"]):
+        return 2
     if arguments == ["--selftest"]:
         return selftest()
-    if not arguments or arguments[0] != "--check" or len(arguments) > 2:
-        print("  ✗ 用法：relay-timing-lint.py --check [仓库根]，或 relay-timing-lint.py --selftest")
-        print("     → 怎么办：门禁里跑 --check，改了这份脚本先跑 --selftest。")
-        return 2
-    repository_root = pathlib.Path(arguments[1]) if len(arguments) == 2 else SOURCE_FILES.default_root()
-    return run(repository_root.resolve())
+    repository_root = SOURCE_FILES.repository_root_for_check(arguments, "relay-timing-lint.py")
+    return 2 if repository_root is None else run(repository_root)
 
 
 if __name__ == "__main__":

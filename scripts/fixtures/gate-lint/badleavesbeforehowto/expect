@@ -1,0 +1,4 @@
+exit=1
+want=evil.sh:4  拒绝但没有 howto
+want=evil.sh:8  拒绝但没有 howto
+want=evil.sh:13  拒绝但没有 howto

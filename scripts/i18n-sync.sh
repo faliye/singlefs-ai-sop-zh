@@ -8,6 +8,9 @@
 #   i18n-sync.sh [各语言仓所在目录]        默认找本仓的兄弟目录
 #   i18n-sync.sh --update [目录]           把共享部分原样复制到各语言仓；逐篇溯源都对上的译本仓，
 #                                          顺手把本仓 MANIFEST.sha256 抄成它的 SOURCE-MANIFEST.sha256
+#                                          译本仓的共享路径下有没提交的东西、又不是上一次 --update 写进去的，拒绝覆盖那个仓：
+#                                          覆盖是先删后拷，没进过提交的文件删了找不回。上一次写了什么记在译本仓的
+#                                          <git 目录>/sop-shared-sync.sha256（不进提交）
 #   i18n-sync.sh --stamp <语言> <篇>...    给已重译好的那几篇盖上溯源标记
 #
 # --stamp 要求把篇目一个个写出来，不提供「全部盖章」。一个 for 循环照样能把所有篇目刷绿：
@@ -17,7 +20,7 @@
 #   1. 那个语言的仓在不在  —— 不在则「无法检查」，按失败处理，不静默放过
 #   2. 它抄走的清单是不是当前清单
 #   3. VERSION 与本仓完全一致 —— 一个升级三个升级，版本由 bump.sh 一次抬全部
-#   4. 共享部分（install.sh、scripts/、GLOSSARY.md）与本仓逐字节一致
+#   4. 共享部分（install.sh、scripts/、GLOSSARY.md）与本仓逐字节一致；I18N 除 this= 一行之外与本仓一致
 #   5. SKILL.md 与 agents 定义的第 1 行没被溯源标记压住 —— frontmatter 的 `---` 必须还在第 1 行
 #   6. 清单里每一篇在那个仓里有没有对应文件
 #   7. 每一篇译文首行的 generated-from 哈希是不是当前源文 —— 只比清单会漏掉「抄了清单却没重译」
@@ -142,6 +145,15 @@ if [[ -n "$STAMP_LANGUAGE" ]]; then
     howto "把已按当前源文重译好的篇目一个个写出来：" \
           "bash scripts/i18n-sync.sh --stamp en rules/sop-first.md rules/kb-discipline.md" \
           "没有「全部盖章」这条路——那等于把逐篇溯源这道检查关掉。"; exit 1; }
+  # 盖到本仓自己语言上，标记就进了源文：源文的哈希一变，清单与所有译本的溯源全都对不上
+  if [[ "$STAMP_LANGUAGE" == "$THIS_LANGUAGE" ]]; then
+    die "--stamp $STAMP_LANGUAGE 是本仓自己的语言，溯源标记只盖在译本上，什么也没做" \
+      "写译本的语言：languages= 里除 $THIS_LANGUAGE 之外的那几种（$LANGUAGES）"
+  fi
+  if [[ " $LANGUAGES " != *" $STAMP_LANGUAGE "* ]]; then
+    die "--stamp $STAMP_LANGUAGE 不在 I18N 的 languages=（$LANGUAGES）里，什么也没做" \
+      "核对语言代号拼写；真要加一种语言，先在 I18N 的 languages= 里声明它"
+  fi
   translation_repository="$LANGUAGE_REPOSITORIES_PARENT/$FAMILY-$STAMP_LANGUAGE"
   # `.git` 也可以是文件（git worktree）。只认目录的话，worktree 上做同步会被拒，理由还写成「不是 git 仓」。
   [[ -e "$translation_repository/.git" ]] || { bad "$STAMP_LANGUAGE  找不到 git 仓 $translation_repository"
@@ -157,7 +169,8 @@ if [[ -n "$STAMP_LANGUAGE" ]]; then
       howto "先把这一篇译出来再盖章。盖在不存在的文件上无从谈起。"; exit 1; }
     stamp_line="$(stamp_wrap "$path" "generated-from: $path sha256:$hash")"
     stamp_line_number="$(stamp_at "$translation_file")"
-    if sed -n "${stamp_line_number}p" "$translation_file" | grep -q "$(stamp_line_pattern "$path")"; then
+    line_at_stamp_position="$(sed -n "${stamp_line_number}p" "$translation_file")"
+    if grep -q "$(stamp_line_pattern "$path")" <<<"$line_at_stamp_position"; then
       sed -i "${stamp_line_number}s|.*|$stamp_line|" "$translation_file"
     else
       sed -i "${stamp_line_number}i $stamp_line" "$translation_file"
@@ -237,6 +250,30 @@ for language in $LANGUAGES; do
       howto "共享部分是覆盖式写入，只往 git 仓里写——写错地方无从回退。" \
             "确认路径，或用 bash scripts/i18n-sync.sh --update <各语言仓所在目录> 指定。"
       failed_language_count=$((failed_language_count+1)); continue; }
+    # 先删后拷之前，找出会被这一次覆盖弄丢的东西：共享路径下没提交的文件里，
+    # 内容既不同于本仓那一份、也不是上一次 --update 写进去的那一份的，才算（工作区攒着改动、连跑两次 --update 是常态，那种不拦）。
+    shared_sync_record="$(git -C "$translation_repository" rev-parse --absolute-git-dir)/sop-shared-sync.sha256"
+    uncommitted_shared_paths=()
+    while IFS= read -r -d '' status_entry; do
+      uncommitted_path="${status_entry:3}"
+      if [[ -L "$translation_repository/$uncommitted_path" ]]; then
+        if [[ -L "$PACKAGE_ROOT/$uncommitted_path" && "$(readlink "$translation_repository/$uncommitted_path")" == "$(readlink "$PACKAGE_ROOT/$uncommitted_path")" ]]; then continue; fi
+        uncommitted_shared_paths+=("$uncommitted_path"); continue
+      fi
+      if [[ ! -f "$translation_repository/$uncommitted_path" ]]; then continue; fi   # 那边已经删掉的，覆盖丢不了什么
+      if [[ -f "$PACKAGE_ROOT/$uncommitted_path" ]] && cmp -s "$PACKAGE_ROOT/$uncommitted_path" "$translation_repository/$uncommitted_path"; then continue; fi
+      uncommitted_digest="$(sha256sum < "$translation_repository/$uncommitted_path")"
+      if [[ -f "$shared_sync_record" ]] && grep -qxF -- "${uncommitted_digest%% *}  $uncommitted_path" "$shared_sync_record"; then continue; fi
+      uncommitted_shared_paths+=("$uncommitted_path")
+    done < <(git -C "$translation_repository" status --porcelain=v1 -z --untracked-files=all --no-renames -- "${SHARED[@]}")
+    if [[ ${#uncommitted_shared_paths[@]} -gt 0 ]]; then
+      bad "$language  $translation_repository 的共享路径下有 ${#uncommitted_shared_paths[@]} 个没提交的文件不是上一次同步写进去的，覆盖会把它们弄丢，这个仓没动"
+      printf '        %s\n' "${uncommitted_shared_paths[@]:0:20}"
+      if [[ ${#uncommitted_shared_paths[@]} -gt 20 ]]; then say "        ……余下 $((${#uncommitted_shared_paths[@]}-20)) 个没列"; fi
+      howto "共享部分只在参照仓里改：把这几处改动挪到本仓对应的路径上（要留的先 cp 一份出去），" \
+            "再到那个仓里把它们删掉或提交，然后重跑 bash scripts/i18n-sync.sh --update。"
+      failed_language_count=$((failed_language_count+1)); continue
+    fi
     for shared_item in "${SHARED[@]}"; do
       # 在验过带 .git 的那个仓里按相对路径删：仓路径是几段变量拼的，不直接拿它拼删除目标（shell-lint 的 S5）。
       ( cd "$translation_repository" && rm -rf -- "./${shared_item:?}" )
@@ -247,6 +284,12 @@ for language in $LANGUAGES; do
     done
     # I18N 只有 this= 一行按语言不同，其余照抄——各仓分头维护它必然漂
     sed "s/^this=.*/this=$language/" "$I18N_FILE" > "$translation_repository/I18N"
+    # 记下这一次写进去的每个文件的哈希：下一次 --update 拿它认「没提交、但是上一次同步写的」
+    existing_shared_items=()
+    for shared_item in "${SHARED[@]}"; do
+      if [[ -e "$translation_repository/$shared_item" ]]; then existing_shared_items+=("$shared_item"); fi
+    done
+    ( cd "$translation_repository" && find "${existing_shared_items[@]}" -type f -not -path '*/__pycache__/*' -print0 | sort -z | xargs -0 sha256sum ) > "$shared_sync_record"
     ok "$language  共享部分已同步（${#SHARED[@]} 项 + I18N）"
   fi
 
@@ -270,6 +313,16 @@ for language in $LANGUAGES; do
     failed_language_count=$((failed_language_count+1)); continue
   fi
 
+  # I18N 除了 this= 一行都照抄：译本仓的 reference=、languages= 决定它那边 manifest、push-all、bump 怎么跑，漂了要红
+  expected_translation_i18n="$(sed "s/^this=.*/this=$language/" "$I18N_FILE")"
+  if [[ ! -f "$translation_repository/I18N" ]] || [[ "$(cat "$translation_repository/I18N")" != "$expected_translation_i18n" ]]; then
+    bad "$language  译本仓的 I18N 与本仓的不一致（除 this= 一行都该照抄）"
+    diff <(printf '%s\n' "$expected_translation_i18n") "$translation_repository/I18N" 2>&1 | sed 's/^/        /' | head -10 || true
+    howto "I18N 由参照仓维护，不在译本仓里手改。一条命令同步全部语言：" \
+          "bash scripts/i18n-sync.sh --update"
+    failed_language_count=$((failed_language_count+1)); continue
+  fi
+
   # SKILL.md 与 agents 定义的第 1 行必须是 frontmatter 的 `---`：被溯源标记压住不报错，skill 安静地装不上。
   # 位置由 stamp_at 决定，这里查的是结果。
   covered_frontmatter_count=0
@@ -280,7 +333,8 @@ for language in $LANGUAGES; do
       */INDEX.md)
         : ;;   # 层的索引，不是 agent 定义，没有 frontmatter
       */SKILL.md|agents/*.md|*/agents/*.md)
-        head -1 "$translation_file" | grep -qx -- '---' || {
+        first_line_of_translation="$(head -1 "$translation_file")"
+        [[ "$first_line_of_translation" == '---' ]] || {
           covered_frontmatter_count=$((covered_frontmatter_count+1)); say "        frontmatter 不在第 1 行: $path"; } ;;
     esac
   done < "$MANIFEST_FILE"

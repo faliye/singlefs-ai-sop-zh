@@ -63,12 +63,22 @@ CMD_POS='(^[[:space:]]*|[;&|(){}`!][[:space:]]*|(then|else|do|if|while|until|sud
 # 为什么禁用、换成什么写法，见 rules/command-safety.md「`pkill -f` / `killall` 一律禁用」。
 # 命令名认任意路径前缀（/usr/bin/pkill 也是 pkill）；选项认「有没有全模式匹配那一位」（-f / --full / 合并写法 -af），
 # 不按拼写枚举：写死 `-f` 时 `pkill --full 模式`、`pkill -af 模式`、`/usr/bin/killall 进程名` 都漏检。
+# 命令名前面可以有变量赋值（`X=1 pkill`）与只转一手的包装命令（`timeout 5`、`nohup`、`nice -n 19`），
+# 包装命令后面只认 `-` 开头的选项与数开头的值（时长、优先级）：认任意词的话，`timeout 60 grep "pkill -f x"` 这种当数据写的也红。
+# 命令名本身可以带反斜杠（`\pkill`），或前后都带引号（`"pkill"`）：只认一边的引号会把 `grep "x\|killall" 文件` 里的模式串当成命令。
+COMMAND_WRAPPER_PREFIX_RE='(([A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|()<>]*|timeout|nohup|nice|setsid|stdbuf|ionice|taskset|chrt)([[:space:]]+(-[^[:space:];&|()<>]*|[0-9][^[:space:];&|()<>]*))*[[:space:]]+)*'
 COMMAND_PATH_PREFIX_RE='([A-Za-z0-9_/.-]*/)?'
+COMMAND_QUOTE_RE='["'"'"']'
+# 全模式匹配那一位可以出现在命令名之后的任一个词上（选项带值 `-u 用户`、`--signal TERM`，或写在模式串之后 `pkill 模式 -f`），
+# 到这条简单命令结束（`;`、`&`、`|`、括号、重定向）为止；合并写法 `-af`、`-cnf` 按 getopt 拆开算，也算带了。
+# 中间的词只认 ASCII 的字母、数字与常见标点：消息正文 `bad "${x}  pgrep 的全模式匹配 —— 与 pkill -f 同一个风险"` 里，
+# `}` 之后是命令位置，词认任意字符的话汉字词一路接到 `-f` 就判红。
+PATTERN_FULL_MATCH_OPTION_RE='([[:space:]]+[A-Za-z0-9_./=:@%+,$"'"'"'{}*?~-]+)*[[:space:]]+(-[[:alnum:]]*f[[:alnum:]]*|--full)([[:space:];&|)]|$)'
 # S2：pkill 带全模式匹配，或 killall。
-PATTERN_KILL_RE="$CMD_POS$COMMAND_PATH_PREFIX_RE"'(pkill([[:space:]]+-[[:alnum:]-]*)*[[:space:]]+(-[[:alnum:]]*f[[:alnum:]]*|--full)|killall)([[:space:]]|$)'
+PATTERN_KILL_RE="$CMD_POS$COMMAND_WRAPPER_PREFIX_RE"'((\\?'"$COMMAND_PATH_PREFIX_RE"'pkill|'"$COMMAND_QUOTE_RE$COMMAND_PATH_PREFIX_RE"'pkill'"$COMMAND_QUOTE_RE"')'"$PATTERN_FULL_MATCH_OPTION_RE"'|(\\?'"$COMMAND_PATH_PREFIX_RE"'killall|'"$COMMAND_QUOTE_RE$COMMAND_PATH_PREFIX_RE"'killall'"$COMMAND_QUOTE_RE"')([[:space:];&|)]|$))'
 # S3：pgrep -f 在命令位置上出现就红，不看同一行有没有 kill / while：`pids=$(pgrep -f 模式)` 下一行再 kill、
 # 循环与 pgrep -f 分两行写，都会漏；按子串找 if 又会把 `pgrep -f notify` 判成等待循环。
-PATTERN_PGREP_RE="$CMD_POS$COMMAND_PATH_PREFIX_RE"'pgrep([[:space:]]+-[[:alnum:]-]*)*[[:space:]]+(-[[:alnum:]]*f[[:alnum:]]*|--full)'
+PATTERN_PGREP_RE="$CMD_POS$COMMAND_WRAPPER_PREFIX_RE"'(\\?'"$COMMAND_PATH_PREFIX_RE"'pgrep|'"$COMMAND_QUOTE_RE$COMMAND_PATH_PREFIX_RE"'pgrep'"$COMMAND_QUOTE_RE"')'"$PATTERN_FULL_MATCH_OPTION_RE"
 
 # ── 「这一行开了一个 heredoc」的唯一定义 ────────────────
 # gate-lint 与 shell-lint 都要跳过 heredoc 体（里面是数据，不是代码）。误判一行，从那行起整个文件都被当成
@@ -97,15 +107,6 @@ newer_than() { # newer_than <候选版本> <对照版本> → 候选版本比对
 # I18N 不在时 sed 退 2，`|| true` 不能省：调用方开着 set -e 与 pipefail。
 PACKAGE_I18N_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/I18N"
 package_i18n_value() { sed -n "s/^$1=//p" "$PACKAGE_I18N_FILE" 2>/dev/null | head -1 || true; } # package_i18n_value <键>
-
-# 钩子外壳（scripts/claude-hooks/ 下只转交 JSON 的那几份）把判定整个交给 scripts/ 下的一份 python：
-# 带 --selftest 转给它的 --selftest，否则从 stdin 读钩子的 JSON 转给它的 --hook。外壳自己先调 preflight，再调这一行。
-exec_hook_judge() { # exec_hook_judge <scripts/ 下的判定脚本文件名> [--selftest]
-  local judge_script
-  judge_script="$(cd "$(dirname "${BASH_SOURCE[1]}")/.." && pwd)/$1"
-  if [[ "${2:-}" == "--selftest" ]]; then exec python3 "$judge_script" --selftest; fi
-  exec python3 "$judge_script" --hook
-}
 
 # 给人看的输出截到 N 个字节以内、不留半个字：先按字节截，再丢掉截断处不成字的尾巴（shell-lint 的 S10 判往人看的输出里按字节截的写法）。
 clip_text() { cut -c "1-$1" | iconv -c -f UTF-8 -t UTF-8 2>/dev/null; }
@@ -145,10 +146,22 @@ require_date_arithmetic() {
 # 只取本机时钟的日期不行：本机是 UTC、人在东京时，东京 00:00–09:00 写下的当天日期会被判成「晚于今天」。
 # 用 POSIX 写法 UTC-14（符号与直觉相反，表示 UTC+14），不依赖系统装没装时区数据。
 latest_today() { TZ=UTC-14 date +%F; }
+# 日历上没有的日子（2026-11-31、2026-02-29、月份 13）按字符串比落在范围里，照样是编的：按年月算出这个月有几天再比，不起 date 进程。
+date_on_calendar() { # date_on_calendar <YYYY-MM-DD> → 日历上有这一天返回 0，没有或不是这个形态返回 1
+  [[ "$1" =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})$ ]] || return 1
+  local year=$((10#${BASH_REMATCH[1]})) month=$((10#${BASH_REMATCH[2]})) day=$((10#${BASH_REMATCH[3]})) last_day=31
+  (( month >= 1 && month <= 12 && day >= 1 )) || return 1
+  case "$month" in
+    2) if (( (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 )); then last_day=29; else last_day=28; fi ;;
+    4|6|9|11) last_day=30 ;;
+  esac
+  (( day <= last_day ))
+}
 # 在范围内时不输出、返回 1；不在范围内时打印「为什么不可能」、返回 0。
 # 纯比较、不起进程：调用方在循环里反复判日期时，先算一次今天与下界，再逐个调它。
-# date_range_reason <日期> <今天> <下界或空> <项目起点>：不在范围内返回 0，原因写进 DATE_REASON；在范围内返回 1。
+# date_range_reason <日期> <今天> <下界或空> <项目起点>：不在范围内（含日历上没有这一天）返回 0，原因写进 DATE_REASON；在范围内返回 1。
 date_range_reason() {
+  if ! date_on_calendar "$1"; then DATE_REASON="日历上没有这一天"; return 0; fi
   if [[ "$1" > "$2" ]]; then DATE_REASON="$(printf '晚于今天（%s，按最晚的时区算）' "$2")"; return 0; fi
   if [[ -n "$3" && "$1" < "$3" ]]; then
     DATE_REASON="$(printf '早于这个仓第一个提交（%s）%s 天以上' "$4" "$DATE_GRACE_DAYS")"; return 0
@@ -179,8 +192,9 @@ project_root() {
 # 本包自身的根
 pkg_root() { cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd; }
 
-# 确定 diff 基准。优先 $GATE_BASE，否则与默认分支的 merge-base，
-# 都没有就用 HEAD（即只看工作区改动）。
+# 确定 diff 基准。优先 $GATE_BASE，否则与默认分支的 merge-base；默认分支按 master、main、
+# origin/HEAD 指的那一支的次序认，都认不出时把当前分支当默认分支（站在它的尖上）算；
+# 连 HEAD 都还没有（空仓）才用 HEAD（即只看工作区改动）。
 diff_base() {
   local root="$1"
   if [[ -n "${GATE_BASE:-}" ]]; then
@@ -194,38 +208,47 @@ diff_base() {
     fi
     printf '%s' "$GATE_BASE"; return 0
   fi
-  local default_branch
-  for default_branch in master main; do
+  local default_branch default_branch_candidates=(master main) remote_default_branch
+  # 默认分支叫别的名字（trunk、develop）的仓：origin/HEAD 指的就是它
+  if remote_default_branch="$(git -C "$root" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)" && [[ -n "$remote_default_branch" ]]; then
+    default_branch_candidates+=("$remote_default_branch")
+  fi
+  for default_branch in "${default_branch_candidates[@]}"; do
     if git -C "$root" rev-parse --verify -q "$default_branch" >/dev/null; then
       local merge_base
       if merge_base="$(git -C "$root" merge-base HEAD "$default_branch" 2>/dev/null)" && [[ -n "$merge_base" ]]; then
-        # 在默认分支上时 merge-base 等于 HEAD，得往回退。只退 HEAD~1 不够：分两次提交就绕过去了
-        # （先改代码不带测试、再只改文档，基准落在改代码的那次提交上，「本次无 crates 改动」）。
-        # 所以退到已经过闸的点，本地还没推的提交全部纳入判定。
-        if [[ "$merge_base" == "$(git -C "$root" rev-parse HEAD 2>/dev/null)" ]]; then
-          local upstream_merge_base parent_of_head
-          # 优先级：上游 > 门禁上次通过的位置 > HEAD~1。
-          # 取与上游的 merge-base，不是上游的 tip：fetch 了没 merge、或本地与上游分叉时，
-          # 上游 tip 上有本地没有的提交，拿它当基准就是把别人的改动算进这一轮。
-          if upstream_merge_base="$(git -C "$root" merge-base HEAD "@{upstream}" 2>/dev/null)" \
-             && [[ -n "$upstream_merge_base" && "$upstream_merge_base" != "$(git -C "$root" rev-parse HEAD)" ]]; then
-            printf '%s' "$upstream_merge_base"; return 0
-          fi
-          local gate_ok_commit
-          if gate_ok_commit="$(git -C "$root" rev-parse -q --verify refs/sop/gate-ok 2>/dev/null)" \
-             && [[ -n "$gate_ok_commit" ]] \
-             && git -C "$root" merge-base --is-ancestor "$gate_ok_commit" HEAD 2>/dev/null; then
-            printf '%s' "$gate_ok_commit"; return 0
-          fi
-          if parent_of_head="$(git -C "$root" rev-parse -q --verify HEAD~1 2>/dev/null)"; then
-            printf '%s' "$parent_of_head"; return 0
-          fi
-        fi
+        if [[ "$merge_base" == "$(git -C "$root" rev-parse HEAD 2>/dev/null)" ]] && diff_base_at_branch_tip "$root"; then return 0; fi
         printf '%s' "$merge_base"; return 0
       fi
     fi
   done
+  # 一个默认分支都认不出（本地仓的默认分支叫 trunk、又没有远端）：落到 HEAD 的话，已经提交的改动全不进窗口。
+  # 把当前分支当默认分支，照「站在默认分支尖上」那一套往回退
+  if git -C "$root" rev-parse -q --verify HEAD >/dev/null 2>&1 && diff_base_at_branch_tip "$root"; then return 0; fi
   printf 'HEAD'
+}
+
+# 站在默认分支尖上（与它的 merge-base 就是 HEAD）时往回退到哪：打出基准、返回 0；一样都取不到返回 1。
+# 只退 HEAD~1 不够：分两次提交就绕过去了（先改代码不带测试、再只改文档，基准落在改代码的那次提交上，「本次无 crates 改动」）。
+# 所以退到已经过闸的点，本地还没推的提交全部纳入判定。优先级：上游 > 门禁上次通过的位置 > HEAD~1。
+diff_base_at_branch_tip() { # diff_base_at_branch_tip <仓根>
+  local root="$1" upstream_merge_base gate_ok_commit parent_of_head
+  # 取与上游的 merge-base，不是上游的 tip：fetch 了没 merge、或本地与上游分叉时，
+  # 上游 tip 上有本地没有的提交，拿它当基准就是把别人的改动算进这一轮。
+  # 与上游的 merge-base 就是 HEAD：本地的提交都已经推上去了，这一次的改动只有工作区与暂存区。
+  # 再往回退到 gate-ok 或 HEAD~1 的话，已经推上去的那个提交会被算进这一次（新克隆的仓里，上一版抬的 VERSION 替这一次的改动作保）。
+  if upstream_merge_base="$(git -C "$root" merge-base HEAD "@{upstream}" 2>/dev/null)" && [[ -n "$upstream_merge_base" ]]; then
+    printf '%s' "$upstream_merge_base"; return 0
+  fi
+  if gate_ok_commit="$(git -C "$root" rev-parse -q --verify refs/sop/gate-ok 2>/dev/null)" \
+     && [[ -n "$gate_ok_commit" ]] \
+     && git -C "$root" merge-base --is-ancestor "$gate_ok_commit" HEAD 2>/dev/null; then
+    printf '%s' "$gate_ok_commit"; return 0
+  fi
+  if parent_of_head="$(git -C "$root" rev-parse -q --verify HEAD~1 2>/dev/null)"; then
+    printf '%s' "$parent_of_head"; return 0
+  fi
+  return 1
 }
 
 # 列出相对基准变更的文件（含工作区未提交改动）。任一条 git 失败就返回 1、一行都不输出：
@@ -249,6 +272,11 @@ changed_files() {
 # 项目给 clippy 登记的特性组合，相对项目根。check.sh 读它，一行一个组合、每个组合跑一趟；没有这个文件就跑默认的两趟（不带特性、--all-features）。
 # gate.sh --staged 查临时树里有没有它。
 CLIPPY_FEATURE_COMBINATIONS_FILE=.claude/clippy-feature-combinations
+
+# 项目要规则纪律另外扫的文件，相对项目根（rules/rules-discipline.md「门禁管哪一半」）。gate.sh 的「规则纪律（项目本地）」读它：
+# 一行 `<相对项目根的路径或通配>  # 理由`，理由至少 RULES_LINT_FILES_REASON_MINIMUM 个字；没有这个文件就是一条都没登记。
+RULES_LINT_FILES_REGISTRATION_FILE=.claude/rules-lint-files
+RULES_LINT_FILES_REASON_MINIMUM=4
 
 # ── 项目登记的门禁目录与钩子目录（rules/sop-first.md）──────────────
 # 项目要把门禁或钩子挪出 .claude/ 时，各登记一个文件（项目根，一行，相对项目根的路径，去掉结尾的 /）；

@@ -56,11 +56,12 @@ PACKAGE_FILES = ('install.sh',)
 # 本包里不判的：一行一条，路径相对包根，理由不许省。
 PACKAGE_EXCLUDED = {
     'scripts/lib.sh': '被 shell 脚本 source 的函数库，不单独调；它 source preflight.sh，preflight 函数在那里',
-    'scripts/claude-hook-lib.sh': '被钩子 source 的函数库，只定义函数，不单独调',
+    'scripts/claude-hook-lib.sh': '被钩子 source 的函数库（读钩子输入、转交判定脚本），只定义函数，不单独调',
     'scripts/session-transcript.py': '被 gate-overlap.py 与 handback-scratch.py import 的库，没有自己的入口',
     'scripts/package-family.py': '被 link-targets.py、preflight-lint.py 与 number-name-sync.sh 载入的库，没有自己的入口',
     'scripts/evidence-exclude.py': '被 link-targets.py、number-name-sync.sh 与 source-files.py 载入的库，没有自己的入口',
     'scripts/rust-lexer.py': '被 code-length.py、comment-only-change.py 与 relay-timing-lint.py 载入的库（Rust 的注释与字面量怎么认），没有自己的入口',
+    'scripts/shell-heredoc.py': '被 duplicate-definitions.py、code-length.py、gate-overlap.py、handback-scratch.py 与 pattern-process.py 载入的库（shell 的 heredoc 怎么认），没有自己的入口',
     'scripts/registry-table.py': '被 evidence-exclude.py、root-entries.py、soft-links.py、code-name-lint.py、doc-lint-fix-names.py 与 number-name-sync.sh 载入的库（登记表的读法），没有自己的入口',
     'scripts/source-files.py': '被 relay-timing-lint.py、duplicate-definitions.py 与 code-length.py 载入的库（扫全仓源码的走法），没有自己的入口',
     'scripts/break-switch-selftest.py': '被带 --selftest 与弄坏开关的 python 门禁与钩子载入的库（自证里逐个打开弄坏开关），没有自己的入口',

@@ -14,7 +14,10 @@
 
 收到的消息：会话记录（transcript_path）里入队的 <cross-session-message …>（queue-operation 的 enqueue），
   与来源是别的会话的那条 user 记录（origin.kind 是 peer）；同一条消息两处都有时只算一条。
-算回过：那条消息之后，有一次 SendMessage 或 CrossSessionMessage 的 to 是它的会话名或地址。
+  并法：peer 记录按 origin.msg_id 去重；一条 peer 记录与它之前最早一条还没配上的、会话名、地址与正文都相同的入队记录配成一条，
+  次序取 peer 记录那一处。没配上的入队记录各算一条：同一会话先后发来一字不差的两条，是两条。
+算回过：那条消息之后，有一次 SendMessage 或 CrossSessionMessage 的 to 是它的会话名或地址，而且那次调用的结果没标 is_error
+  （被钩子拒掉、没发出去的不算）。
 算交代过：那条消息之后的回复文字（含钩子输入的 last_assistant_message）里有一行「不回 <会话名>：<理由>」，理由至少 4 个字。
 退出码：拦下 2（Claude Code 不让收工，把 stderr 交给 agent）；放行 0；判不了 1（输入不是 JSON 对象、没有会话记录；不拦，stderr 留一行原因）。
 只拦一次：同一份没回的清单拦过一次之后放行；清单变了照样再拦。
@@ -52,6 +55,8 @@ BREAK_SWITCHES = {
     "decline-ignored": "写了不回那一行放行",
     "decline-name-cut-at-spaces": "会话名带空格的不回那一行放行",
     "unreachable-sender-listed": "地址是 unknown 的通知不算",
+    "failed-send-counts": "被钩子拒掉的回复不算回过",
+    "identical-repeat-merged": "一字不差的第二条消息照算",
 }
 
 REPLY_TOOLS = ("SendMessage", "CrossSessionMessage")
@@ -96,28 +101,53 @@ def arrival_of(entry: dict):
     return None
 
 
+def merged_arrival(arrivals: list, pending_enqueues: dict, seen_message_ids: set, arrival: dict, entry: dict) -> None:
+    """把一条收到的消息并进 arrivals（并法见文件头「收到的消息」）。"""
+    deduplication_key = (arrival["name"], arrival["address"], arrival["body"][:DEDUPLICATION_PREFIX_LENGTH])
+    if break_switch() == "identical-repeat-merged":
+        if all((known["name"], known["address"], known["body"][:DEDUPLICATION_PREFIX_LENGTH]) != deduplication_key for known in arrivals):
+            arrivals.append(arrival)
+        return
+    if entry.get("type") == "queue-operation":
+        pending_enqueues.setdefault(deduplication_key, []).append(arrival)
+        arrivals.append(arrival)
+        return
+    message_id = (entry.get("origin") or {}).get("msg_id")
+    if isinstance(message_id, str) and message_id:
+        if message_id in seen_message_ids:
+            return
+        seen_message_ids.add(message_id)
+    waiting = pending_enqueues.get(deduplication_key)
+    if waiting:
+        arrivals.remove(waiting.pop(0))
+    arrivals.append(arrival)
+
+
 def read_transcript(transcript_path: str):
-    """会话记录里的三样，各带它在记录里的次序：收到的消息、发出去的消息的收件方、回复文字。"""
-    arrivals, recipients, reply_texts = [], [], []
-    seen_arrivals = set()
-    needles = ("cross-session-message", '"peer"', '"assistant"')
+    """会话记录里的三样，各带它在记录里的次序：收到的消息、发出去的消息的收件方（结果标了 is_error 的不算）、回复文字。"""
+    arrivals, sends, reply_texts = [], [], []
+    pending_enqueues, seen_message_ids, failed_tool_use_ids = {}, set(), set()
+    needles = ("cross-session-message", '"peer"', '"assistant"', '"is_error":true', '"is_error": true')
     for position, entry in enumerate(SESSION_TRANSCRIPT.transcript_entries(transcript_path, needles)):
         arrival = arrival_of(entry)
         if arrival is not None:
-            deduplication_key = (arrival["name"], arrival["address"], arrival["body"][:DEDUPLICATION_PREFIX_LENGTH])
-            if deduplication_key not in seen_arrivals:
-                seen_arrivals.add(deduplication_key)
-                arrivals.append(dict(arrival, position=position, timestamp=str(entry.get("timestamp") or "")))
+            merged_arrival(arrivals, pending_enqueues, seen_message_ids,
+                           dict(arrival, position=position, timestamp=str(entry.get("timestamp") or "")), entry)
             continue
         if entry.get("type") != "assistant":
+            for block in SESSION_TRANSCRIPT.content_blocks(entry):
+                if block.get("type") == "tool_result" and block.get("is_error") is True and block.get("tool_use_id"):
+                    failed_tool_use_ids.add(block["tool_use_id"])
             continue
         for block in SESSION_TRANSCRIPT.content_blocks(entry):
             if block.get("type") == "tool_use" and block.get("name") in REPLY_TOOLS and isinstance(block.get("input"), dict):
                 recipient = block["input"].get("to")
                 if isinstance(recipient, str):
-                    recipients.append((position, RECIPIENT_REFERENCE_SUFFIX.sub("", recipient).strip()))
+                    sends.append((position, RECIPIENT_REFERENCE_SUFFIX.sub("", recipient).strip(), block.get("id")))
             elif block.get("type") == "text" and isinstance(block.get("text"), str):
                 reply_texts.append((position, block["text"]))
+    recipients = [(position, recipient) for position, recipient, tool_use_id in sends
+                  if tool_use_id not in failed_tool_use_ids or break_switch() == "failed-send-counts"]
     return arrivals, recipients, reply_texts
 
 
@@ -213,9 +243,20 @@ def subagent_handback(body: str) -> dict:
             "message": {"role": "user", "content": f'Another Claude session sent a message:\n<agent-message from="a53">\n{body}\n</agent-message>'}}
 
 
-def sent_message(recipient: str, tool_name: str = "SendMessage") -> dict:
+def sent_message(recipient: str, tool_name: str = "SendMessage", tool_use_id: str = "t") -> dict:
     return {"type": "assistant", "timestamp": "2026-01-01T00:00:02Z",
-            "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": tool_name, "input": {"to": recipient, "message": "回复"}}]}}
+            "message": {"role": "assistant", "content": [{"type": "tool_use", "id": tool_use_id, "name": tool_name, "input": {"to": recipient, "message": "回复"}}]}}
+
+
+def tool_result(tool_use_id: str, is_error: bool) -> dict:
+    return {"type": "user", "timestamp": "2026-01-01T00:00:02Z", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": tool_use_id, "is_error": is_error, "content": "PreToolUse hook blocked" if is_error else "sent"}]}}
+
+
+def peer_turn_with_id(name: str, body: str, message_id: str) -> dict:
+    entry = peer_turn(name, body)
+    entry["origin"]["msg_id"] = message_id
+    return entry
 
 
 def replied_text(text: str) -> dict:
@@ -246,6 +287,12 @@ SELFTEST_CASES = (
     ("不回只写了会话名的前一段照拦", [queued_message("north star 收尾", QUESTION)], "不回 north：它只是通知，没有问话。", 1),
     ("两个会话只回了一个", [queued_message("north", QUESTION), queued_message("south", "另一处也问一下"), sent_message("north")], "已回。", 1),
     ("同一会话回过之后又来一条", [queued_message("north", QUESTION), sent_message("north"), queued_message("north", "再问一处")], "已回。", 1),
+    ("被钩子拒掉的回复不算回过", [queued_message("north", QUESTION), sent_message("north", tool_use_id="f"), tool_result("f", True)], "已回。", 1),
+    ("发成了的回复算回过", [queued_message("north", QUESTION), sent_message("north", tool_use_id="g"), tool_result("g", False)], "已回。", 0),
+    ("一字不差的第二条消息照算", [queued_message("north", QUESTION), peer_turn_with_id("north", QUESTION, "m1"), sent_message("north"),
+                                   queued_message("north", QUESTION), peer_turn_with_id("north", QUESTION, "m2")], "已回。", 1),
+    ("同一条消息的入队与 peer 记录并成一条", [queued_message("north", QUESTION), replied_text("先看一眼。"), peer_turn_with_id("north", QUESTION, "m1"),
+                                              peer_turn_with_id("north", QUESTION, "m1"), sent_message("north")], "已回。", 0),
     ("工具输出里引到的标签不算收到", [quoted_in_tool_result("north"), replied_text("看完了。")], "看完了。", 0),
     ("子 agent 交回的报告不算", [subagent_handback("两条检查都绿。"), replied_text("收到报告。")], "看完了。", 0),
     ("没收到过消息放行", [replied_text("改完了。")], "改完了。", 0),

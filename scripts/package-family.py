@@ -60,19 +60,25 @@ def installed_package_directory():
 
 
 # 一段文字是不是用本包的语言写的（rules/communication-discipline.md「回复与消息用本包的语言」）。
-# 逐行判；判之前去掉不算语言的部分：代码块、反引号、「」与引号里的、网址、路径与带 . _ / 的标识符、Markdown 链接的目标。
-#   中文、日文的包：一行里拉丁字母不少于 LATIN_LETTERS_MINIMUM 个，而本包的字（中文算汉字，日文算汉字与假名）不到字母数的一成，就算没用本包的语言。
-#   英文的包：一行里汉字与假名不少于 CJK_CHARACTERS_MINIMUM 个，而拉丁字母不到它的 3 倍，就算没用本包的语言。
+# 逐行判；判之前去掉不算语言的部分：代码块、反引号、「」与引号里的、网址、路径与带 . _ / 的标识符、驼峰写的标识符（SessionStart）、Markdown 链接的目标。
+#   外文字母：拉丁字母，以及西里尔、希腊、韩文与全角拉丁字母。
+#   中文、日文的包：一行里外文字母不少于 LATIN_LETTERS_MINIMUM 个，而本包的字（中文算汉字，日文算汉字与假名）不到字母数的一成，就算没用本包的语言。
+#   中文的包另外：一行里假名不少于 KANA_IN_CHINESE_MINIMUM 个，就算没用本包的语言（日文混进中文仓，汉字照样数得够）。
+#   英文的包：一行里汉字、假名与别的非拉丁文字不少于 CJK_CHARACTERS_MINIMUM 个，而拉丁字母不到它的 3 倍，就算没用本包的语言。
 LATIN_LETTERS_MINIMUM = 20
 CJK_CHARACTERS_MINIMUM = 10
+KANA_IN_CHINESE_MINIMUM = 5
 LANGUAGE_FENCED_BLOCK = re.compile(r'(?ms)^\s*(```|~~~).*?^\s*\1\s*$')
 LANGUAGE_IGNORED_SPANS = re.compile(
     r'`[^`\n]*`|「[^」\n]*」|“[^”\n]*”|"[^"\n]*"'
     r'|\]\([^)\n]*\)|https?://\S+'
-    r'|[\w.@~-]*[/\\][\w.@/\\~-]*|\b\w+(?:[._-]\w+)+\b|\$\{?\w+\}?|--?\w[\w-]*')
+    r'|[\w.@~-]*[/\\][\w.@/\\~-]*|\b\w+(?:[._-]\w+)+\b|\$\{?\w+\}?|--?\w[\w-]*'
+    r'|\b[A-Za-z]*[a-z][A-Z][A-Za-z0-9]*\b')
 LATIN_LETTER = re.compile(r'[A-Za-z]')
 HAN_CHARACTER = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]')
 KANA_CHARACTER = re.compile(r'[\u3040-\u30ff]')
+# 拉丁字母之外的外文字母：希腊、西里尔、韩文音节、全角拉丁字母
+OTHER_SCRIPT_LETTER = re.compile(r'[\u0370-\u03ff\u0400-\u04ff\uac00-\ud7af\uff21-\uff3a\uff41-\uff5a]')
 
 
 def package_characters(text, language):
@@ -90,11 +96,16 @@ def other_language_lines(text, language=None):
     for line in LANGUAGE_FENCED_BLOCK.sub('', text).splitlines():
         judged = LANGUAGE_IGNORED_SPANS.sub(' ', line)
         latin_count = len(LATIN_LETTER.findall(judged))
+        other_script_count = len(OTHER_SCRIPT_LETTER.findall(judged))
         if language == 'en':
-            cjk_count = len(HAN_CHARACTER.findall(judged)) + len(KANA_CHARACTER.findall(judged))
+            cjk_count = len(HAN_CHARACTER.findall(judged)) + len(KANA_CHARACTER.findall(judged)) + other_script_count
             if cjk_count >= CJK_CHARACTERS_MINIMUM and latin_count < cjk_count * 3:
                 found.append(line.strip())
-        elif latin_count >= LATIN_LETTERS_MINIMUM and package_characters(judged, language) * 10 < latin_count:
+            continue
+        foreign_letter_count = latin_count + other_script_count
+        if foreign_letter_count >= LATIN_LETTERS_MINIMUM and package_characters(judged, language) * 10 < foreign_letter_count:
+            found.append(line.strip())
+        elif language == 'zh' and len(KANA_CHARACTER.findall(judged)) >= KANA_IN_CHINESE_MINIMUM:
             found.append(line.strip())
     return found
 

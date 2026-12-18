@@ -31,7 +31,7 @@ agent 定义与 skill 正文同规矩，检查各自另立。
 
 ## 4. 指向历史的链接要带劝阻句
 
-正文要指 `CHANGELOG.md`、`records/` 或 kb 里那份材料时，**同一行**写上劝阻句：
+正文要指 `CHANGELOG.md`、`records/` 或 kb 里的变更史（路径里带 history 或「历史」的那几份）时，**同一行**写上劝阻句：
 
 > 历史与依据：`CHANGELOG.md` 的 0.0.53 那一节。**除非要查来历，别读它。**
 
@@ -71,6 +71,7 @@ agent 定义与 skill 正文同规矩，检查各自另立。
 | 第 8 条 | `scripts/rules-lint.sh`，只认两种：使用它的项目的名字、门禁目录里带序号的具体文件名（`gate.d/<数字>-`）；决策号、实验号与别的路径它认不出；只判本包自己的规则 |
 | 第 2 条的分界、劝阻句底下的链接指得对不对 | review |
 
-`rules-lint.sh` 扫本包的 `rules/`，也扫项目的 `.claude/rules/`（没有这个目录时扫 `.claude/agents/`）、项目 `CLAUDE.md`、agent 定义与 skill 正文，后一样由 `gate.sh` 的阶段「规则纪律（项目本地）」起。
+`rules-lint.sh` 扫本包的 `rules/`。项目这一组由 `gate.sh` 的阶段「规则纪律（项目本地）」起：项目的 `.claude/rules/`（没有这个目录时扫 `.claude/agents/`）、项目 `CLAUDE.md`、agent 定义、skill 正文，以及项目根 `.claude/rules-lint-files` 登记的文件。
+`.claude/rules-lint-files` 一行一条 `<相对项目根的路径或通配>  # 理由`，理由至少 4 个字；写坏了这一阶段记失败。
 还没回扫完的文件逐个登记进项目根的 `.claude/rules-lint-exclude`，改完一个删一行，排除只缩不涨。
 判据按本包的语言取，没实现的那几样它显式报未实现。

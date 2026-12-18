@@ -3,7 +3,7 @@
 # run-condition: command git
 # 版本纪律：改了规范本体就必须同时抬 VERSION。
 #
-# 「规范本体」管哪些路径以下面的 GOVERNED 为准，文档里链过来、不另抄一份（rules/kb-discipline.md：矛盾比空白更糟）。
+# 「规范本体」管哪些路径以下面的 GOVERNED 为准，文档里链过来、不另抄一份，抄了就会和它对不上。
 #
 #   version-discipline.sh <SOP 仓根>
 #

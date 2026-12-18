@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# hook-events: PreToolUse:Write PreToolUse:Edit PreToolUse:NotebookEdit PreToolUse:Bash PostToolUse:Bash
+# hook-events: PreToolUse:Write PreToolUse:Edit PreToolUse:MultiEdit PreToolUse:NotebookEdit PreToolUse:Bash PostToolUse:Bash
 # gate-similar: pattern-process-guard.sh 同挂在 PreToolUse 的 Bash 上，但它判命令里按模式找进程的写法，这里判项目根下多没多出没登记的条目、命令写没写登记表，对象与判法都不同
 # gate-similar: root-entries.py 判定全在它那里（门禁阶段「项目根的新条目」与这个钩子共用）；这里只把钩子的 JSON 转给它，并带自证
 # gate-similar: gate-reuse-check.sh 它挂在 Stop 与 SubagentStop 上、判这一轮新写的门禁与钩子；触发点与对象都不同
@@ -26,11 +26,13 @@
 #   root-entry-guard.sh --selftest  造一个临时项目，核写到没登记的新条目被拒、写进已有的、登记过的与本包自己要放在根下的放行、写登记表要确认、
 #                                   Bash 跑完多出没登记的条目被报、登记过的不报、项目外的不管、输入坏了判不了
 HOOK_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# 每一次写文件、每一条 Bash 都要过这里：判的那一支只 source preflight.sh（lib.sh 要查 gawk、定义一批函数，判的时候用不上），自证那一支再 source lib.sh
+# 每一次写文件、每一条 Bash 都要过这里：判的那一支只 source preflight.sh 与 claude-hook-lib.sh（lib.sh 要查 gawk、定义一批函数，判的时候用不上），自证那一支再 source lib.sh
 source "$HOOK_DIRECTORY/../preflight.sh"
+source "$HOOK_DIRECTORY/../claude-hook-lib.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
 JUDGE_SCRIPT="$(cd "$HOOK_DIRECTORY/.." && pwd)/root-entries.py"
 
+require_hook_judge_script "$JUDGE_SCRIPT"
 if [[ "${1:-}" != "--selftest" ]]; then
   exec python3 "$JUDGE_SCRIPT" --hook
 fi
@@ -66,6 +68,13 @@ check_case "本包自己要放在根下的不用登记" 0 "" "$(write_json Write
 check_case "项目外的路径不管" 0 "" "$(write_json Write file_path "$selftest_directory/outside.txt")"
 check_case "改登记表要用户确认" 0 '"permissionDecision": "ask"' "$(write_json Edit file_path "$project_directory/.claude/root-entries")"
 check_case "Bash 写登记表要用户确认" 0 '"permissionDecision": "ask"' "$(bash_json PreToolUse registry-write "printf x >> .claude/root-entries")"
+# 前面一行的 <<< 与算术左移不开 heredoc（命令里的换行写成 JSON 的 \\n）；touch -m 的 -m 不带值；cp -t 的目录、dd of= 也是写入目标
+check_case "<<< 之后写登记表要用户确认" 0 '"permissionDecision": "ask"' "$(bash_json PreToolUse registry-after-herestring 'cat <<< hello\nprintf x >> .claude/root-entries')"
+check_case "算术左移之后写登记表要用户确认" 0 '"permissionDecision": "ask"' "$(bash_json PreToolUse registry-after-shift 'mask=$(( 1 << WIDTH ))\nprintf x >> .claude/root-entries')"
+check_case "touch -m 登记表要用户确认" 0 '"permissionDecision": "ask"' "$(bash_json PreToolUse registry-touch "touch -m .claude/root-entries")"
+check_case "cp -t 拷进登记表要用户确认" 0 '"permissionDecision": "ask"' "$(bash_json PreToolUse registry-copy-target "cp -t .claude/ /elsewhere/root-entries")"
+check_case "dd of= 写登记表要用户确认" 0 '"permissionDecision": "ask"' "$(bash_json PreToolUse registry-dd "printf x | dd of=.claude/root-entries")"
+check_case "touch -d 写别的文件不要确认" 0 "" "$(bash_json PreToolUse other-touch "touch -d yesterday existing/note.md")"
 check_case "Bash 跑之前记下条目" 0 "" "$(bash_json PreToolUse made-junk "mkdir junk")"
 mkdir "$project_directory/junk"
 check_case "Bash 跑完多出没登记的条目被报" 2 "多出 1 个没登记的条目：junk" "$(bash_json PostToolUse made-junk "mkdir junk")"

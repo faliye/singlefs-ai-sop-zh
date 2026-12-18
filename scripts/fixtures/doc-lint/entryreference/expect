@@ -1,0 +1,3 @@
+exit=1
+want=kb/decisions.md:3  kb 正文不许用位置指代
+want=kb/decisions.md:4  kb 正文不许用位置指代

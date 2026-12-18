@@ -1,0 +1,3 @@
+exit=1
+want=evil.sh:4
+want=命中会被读成没命中

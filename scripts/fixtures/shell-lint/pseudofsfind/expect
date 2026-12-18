@@ -1,0 +1,4 @@
+exit=1
+want=evil.sh:3
+want=evil.sh:4
+want=那里的文件大小不反映内容

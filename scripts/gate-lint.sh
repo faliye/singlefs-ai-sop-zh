@@ -15,7 +15,9 @@
 # 前两条与「成功句报数」「跳过数带逐条」只对 .sh 判，.py 只判「直接打印的拒绝带出路」。
 #   bad 带出路：从 bad 那一行起 HOWTO_WINDOW 个非注释行内要有命令位置上的 howto（命令位置见 lib.sh 的 CMD_POS）；
 #      注释里的 howto 字样不算。行尾写 `# gate-lint:summary` 的汇总行豁免，不按消息文本猜。
+#      窗口在 howto 之前碰到 exit、return、continue、break（引号外、命令位置上），或者碰到行首的 `}`（函数收尾），就到头了：后面的 howto 轮不到这条 bad。
 #   die 带出路：出路写在第二个参数起（lib.sh 的 die 交给 howto）；只带一句话、或第二个参数是空串的判红。
+#      第一个参数后面直接是 `>&2`、`2>/dev/null` 这类重定向，或 `|| true`、`&&`、`)` 的，也算只带一句话。
 #   成功句报数：扫一批对象的脚本，最后一句成功句要带一个在文件里数出来的计数（认哪些写法见 summary_reports_count）；
 #      确实不扫对象的单独写一行注释 `# gate-lint:nocount <理由>`，理由至少 8 个字。
 #   跳过数带逐条：输出里报了「跳过 N」「没记 N」「作废 N」「没跑 N」「未跑 N」这类数（跳过词紧挨着一个计数）的脚本，
@@ -23,12 +25,18 @@
 #      那一行写进文件（> / >>，>&2 与 /dev/stderr 除外）的不算：收尾会删的临时文件里的清单没人看得到。
 #      条目由别处逐条打出、这里认不出的，在报数那一行行尾写 `# gate-lint:skip-listed <理由>`，理由至少 8 个字。
 #      认不出的不判：printf 的 %s 占位里的数、先拼进变量再打的消息；逐条打的是不是报数的那几样、是不是全打了（或前 N 条加余下条数），它不判。
-#   直接打印的拒绝带出路：直接打印的拒绝（`echo "  ✗ …"` / python 的 `print('  ✗ …')`）到下一处拒绝之前要出现「→」；
+#   直接打印的拒绝带出路：直接打印的拒绝（`echo "  ✗ …"` / python 的 `print('  ✗ …')`）到下一处拒绝之前要出现「→」，注释行里的「→」不算；
 #      循环里的明细行标 `# gate-lint:detail`，汇总行标 `# gate-lint:summary`，两种都要显式写。
-#   ✗ / ✓ 只认打印出来那一行的开头：引号之后、缩进与颜色占位（`%s`、`${变量}`、`\033[…m`）之后紧跟的才算；
+#   ✗ / ✓ 只认打印出来那一行的开头：引号之后、缩进与颜色占位（`%s`、`${变量}`、python f 串的 `{RED}`、`\033[…m`）之后紧跟的才算；
 #      出路与错误说明正文里提到的 ✗ / ✓（「照它上面打的 ✗ 修」）不算下一处拒绝，也不算最后一句成功句。
 #
+#   成功句：命令位置上的 ok 接单引号或双引号的参数（`{ ok "…"; }`、`[[ … ]] && { ok '…'; }` 都算）。
+#   扫哪些：.sh 与 .py，本包自己那一份 lib.sh（bad、die、howto 的定义处）除外；扫描目录里别的名叫 lib.sh 的照判。
+#
 # 认不出参数个数的形态（消息是变量、或引号被转义拆开）不判，交给 lib.sh 的运行期兜底。
+# 「bad 带出路」管不到的：不看分支，`if …; then bad "x"; fi` 之后无条件的 howto 算出路；几条 bad 共用后面的一句 howto 也算
+#   （case 各分支各打一句 bad、esac 之后一句 howto 是正当写法，按分支判会误伤它）；函数收尾的 `}` 缩进着写、不在行首时，窗口会跨进下一个函数。
+#   单引号成功句里的 `$n` 不展开，它照样算报了数。
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
 
@@ -49,11 +57,17 @@ HOWTO_WINDOW=5
 BAD_CALL_PATTERN="$CMD_POS"'bad[[:space:]]'
 DIE_CALL_PATTERN="$CMD_POS"'die[[:space:]]'
 HOWTO_CALL_PATTERN="$CMD_POS"'howto[[:space:]]'
+# 成功句：命令位置上的 ok 接一个带引号的参数（双引号、单引号都算；前面是 `{`、`(`、`&&` 这类的也算）
+SUCCESS_CALL_PATTERN="$CMD_POS"'ok[[:space:]]+["'"'"']'
+# 「bad 带出路」的窗口到这里为止：bad 之后先走了 exit / return / continue / break，或者到了函数收尾的行首 `}`，后面的 howto 轮不到。
+FLOW_LEAVE_PATTERN="$CMD_POS"'(exit|return|continue|break)([[:space:];)}]|$)'
+FUNCTION_END_PATTERN='^\}[[:space:]]*(#.*)?$'
 # 汇总行豁免只认行尾的显式标记：按消息文本猜的话，把拒绝写成「…检查失败：$n 处」就能永久免检。
 SUMMARY_MARKER_PATTERN='#[[:space:]]*gate-lint:summary[[:space:]]*$'
 # ✗ / ✓ 只认「打印出来的那一行的开头」：开引号之后，只隔着缩进与颜色占位就是标记。
 # 按「行里有没有」认的话，出路写成「照它上面打的 ✗ 修」就被当成下一处拒绝、错误说明里的 ✓ 被当成最后一句成功句，判出假红。
-MARK_LINE_START_PATTERN='["'"'"']([[:space:]]|\\n|\\t|%s|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\\(033|e|x1[bB])\[[0-9;]*m)*'
+# python 的 f 串里的颜色占位（`print(f"{RED}  ✗ …")`、`{Colors.RED}`）与 shell 的 `${变量}` 同样算占位。
+MARK_LINE_START_PATTERN='["'"'"']([[:space:]]|\\n|\\t|%s|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_.]*\}|\\(033|e|x1[bB])\[[0-9;]*m)*'
 REJECTION_MARK_PATTERN="${MARK_LINE_START_PATTERN}✗"
 SUCCESS_MARK_PATTERN="(^|[^A-Za-z0-9_])(echo|printf|say)[[:space:]][^\"']*${MARK_LINE_START_PATTERN}✓"
 case "${GATE_LINT_BREAK:-}" in
@@ -63,6 +77,8 @@ case "${GATE_LINT_BREAK:-}" in
   *) die "GATE_LINT_BREAK 的值不认：${GATE_LINT_BREAK}" "只认 anywhere-mark、item-blind；不是在自证里弄坏判据的话，不要设这个变量。" ;;
 esac
 
+# die 的第一个参数之后，接着的是这些就算参数列表到头了：行尾、`;`、`}`、`)`、注释、`&` / `|`（`|| true`、`&& …`、`&`）、重定向（`>&2`、`2>/dev/null`）。
+DIE_ARGUMENT_LIST_END_PATTERN='^($|[;})#&|]|[0-9]*[<>])'
 # 这处 die 只带了一句话（没有第二个参数）吗？
 # 认不出来就返回非零 —— 「不判」与「判过」要分开，前者不该悄悄算通过。
 die_without_next_step() {
@@ -75,7 +91,7 @@ die_without_next_step() {
   esac
   text_after_first_argument="${text_after_first_argument#"${text_after_first_argument%%[![:space:]]*}"}"
   # 只带一句话 → 没给出路
-  [[ -z "$text_after_first_argument" || "$text_after_first_argument" == ';'* || "$text_after_first_argument" == '}'* || "$text_after_first_argument" == '#'* ]] && return 0
+  [[ "$text_after_first_argument" =~ $DIE_ARGUMENT_LIST_END_PATTERN ]] && return 0
   # 第二个参数是空串也一样：运行期 `$# -gt 0` 成立，兜底那句不打，
   # 提交者看到的是「→ 怎么办：」后面一片空白。
   case "$text_after_first_argument" in '""'*|"''"*) return 0 ;; esac
@@ -132,8 +148,10 @@ failure_count=0; checked_rejection_count=0; scanned_file_count=0
 for scan_root in "${SCAN_ROOTS[@]}"; do
 # 装进项目的 SOP 副本不扫：副本里的样本是故意写坏的，项目里单跑这个 lint 时会被当成项目自己的违规。
 PACKAGE_FAMILY_NAME="$(package_i18n_value family)"
-EXCLUDED_PATH_ARGUMENTS=(-not -path "$scan_root/scripts/fixtures/*" -not -path "$scan_root/fixtures/*" -not -name "*.case.sh" -not -path "$scan_root/.claude/${PACKAGE_FAMILY_NAME:-singlefs-ai-sop}/*")
+EXCLUDED_PATH_ARGUMENTS=(-not -path "$scan_root/.git/*" -not -path "$scan_root/scripts/fixtures/*" -not -path "$scan_root/fixtures/*" -not -name "*.case.sh" -not -path "$scan_root/.claude/${PACKAGE_FAMILY_NAME:-singlefs-ai-sop}/*")
 while IFS= read -r scanned_file; do
+  # 只排本包自己那一份 lib.sh（bad、die、howto 的定义处，按调用点去判会判出假红）；扫描目录里别的 lib.sh 照判。
+  [[ "$scanned_file" -ef "$PACKAGE_SCRIPTS_DIRECTORY/lib.sh" ]] && continue
   relative_path="${scanned_file#"$scan_root"/}"
   scanned_file_count=$((scanned_file_count+1))
   mapfile -t FILE_LINES < "$scanned_file"
@@ -181,6 +199,7 @@ if [[ $is_shell -eq 1 ]] && grep -qE 'bad[[:space:]]|die[[:space:]]' "$scanned_f
     fi
 
     [[ "$line" =~ $BAD_CALL_PATTERN ]] || continue
+    text_after_bad_call="${line#*"${BASH_REMATCH[0]}"}"
     [[ "$line" =~ $SUMMARY_MARKER_PATTERN ]] && continue           # 汇总行豁免：行尾带 # gate-lint:summary 的那一行
     checked_rejection_count=$((checked_rejection_count+1))
     has_next_step=0; window_line_count=0
@@ -190,7 +209,14 @@ if [[ $is_shell -eq 1 ]] && grep -qE 'bad[[:space:]]|die[[:space:]]' "$scanned_f
       # 但注释里出现 howto 字样不算出路
       [[ "${FILE_LINES[$window_line_index]}" =~ ^[[:space:]]*# ]] && continue
       window_line_count=$((window_line_count+1))
-      [[ "${FILE_LINES[$window_line_index]}" =~ $HOWTO_CALL_PATTERN ]] && { has_next_step=1; break; }
+      window_text="${FILE_LINES[$window_line_index]}"
+      [[ $window_line_index -eq $line_index ]] && window_text="$text_after_bad_call"
+      [[ "$window_text" =~ $HOWTO_CALL_PATTERN ]] && { has_next_step=1; break; }
+      # 先走掉了（exit、return 这类）或到了函数收尾，后面的 howto 不是这条 bad 的出路。引号里的字先挖掉：消息里写着「; exit」不算走掉。
+      [[ $window_line_index -ne $line_index && "$window_text" =~ $FUNCTION_END_PATTERN ]] && break
+      text_outside_quotes="$window_text"
+      while [[ "$text_outside_quotes" =~ \"[^\"]*\"|\'[^\']*\' ]]; do text_outside_quotes="${text_outside_quotes/"${BASH_REMATCH[0]}"/Q}"; done
+      [[ "$text_outside_quotes" =~ $FLOW_LEAVE_PATTERN ]] && break
     done
     if [[ $has_next_step -eq 0 ]]; then
       bad "$relative_path:$((line_index+1))  拒绝但没有 howto"
@@ -238,6 +264,8 @@ fi   # ← 「bad 带出路」「die 带出路」到此为止，只对 shell 脚
     window_end_index=${#FILE_LINES[@]}; [[ $((rejection_index+1)) -lt ${#rejection_line_indexes[@]} ]] && window_end_index="${rejection_line_indexes[$((rejection_index+1))]}"
     has_next_step=0
     for ((window_line_index=line_index; window_line_index<window_end_index; window_line_index++)); do
+      # 注释行里的「→」不是打给提交者看的出路
+      [[ "${FILE_LINES[$window_line_index]}" =~ ^[[:space:]]*# ]] && continue
       [[ "${FILE_LINES[$window_line_index]}" == *→* || "${FILE_LINES[$window_line_index]}" == *怎么办* ]] && { has_next_step=1; break; }
       [[ "${FILE_LINES[$window_line_index]}" =~ $HOWTO_CALL_PATTERN ]] && { has_next_step=1; break; }
     done
@@ -278,8 +306,8 @@ if [[ $is_shell -eq 1 ]]; then
     for ((line_index=0; line_index<${#FILE_LINES[@]}; line_index++)); do
       [[ "${FILE_LINES[$line_index]}" == *ok* || "${FILE_LINES[$line_index]}" == *✓* ]] || continue
       [[ "${FILE_LINES[$line_index]}" =~ ^[[:space:]]*# ]] && continue
-      # 成功句可以跟在 && / || / ; / then / else / do 后面：(( failure_count == 0 )) && ok "…" 也是成功句
-      if [[ "${FILE_LINES[$line_index]}" =~ (^|&&|\|\||;|then|else|do)[[:space:]]*ok[[:space:]]+\" || "${FILE_LINES[$line_index]}" =~ $SUCCESS_MARK_PATTERN ]]; then
+      # 成功句是命令位置上的 ok（见 SUCCESS_CALL_PATTERN）：(( failure_count == 0 )) && ok "…"、{ ok "…"; }、ok '…' 都是成功句
+      if [[ "${FILE_LINES[$line_index]}" =~ $SUCCESS_CALL_PATTERN || "${FILE_LINES[$line_index]}" =~ $SUCCESS_MARK_PATTERN ]]; then
         summary_line_number=$((line_index+1)); summary_line="${FILE_LINES[$line_index]}"
         for ((continuation_line_index=line_index; continuation_line_index+1<${#FILE_LINES[@]}; continuation_line_index++)); do
           [[ "${FILE_LINES[$continuation_line_index]}" == *\\ ]] || break
@@ -351,12 +379,16 @@ if [[ $is_shell -eq 1 ]]; then
     failure_count=$((failure_count+1))
   fi
 fi   # ← 「成功句报数」「跳过数带逐条」到此为止，只对 shell 脚本判
-done < <(find "$scan_root" \( -name '*.sh' -o -name '*.py' \) -not -name 'lib.sh' "${EXCLUDED_PATH_ARGUMENTS[@]}" | sort)
+done < <(find "$scan_root" \( -name '*.sh' -o -name '*.py' \) "${EXCLUDED_PATH_ARGUMENTS[@]}" | sort)
 done
 
 say ""
 if [[ $failure_count -gt 0 ]]; then
   bad "门禁自检失败：$failure_count 处（共 $scanned_file_count 个脚本、$checked_rejection_count 条拒绝）"   # gate-lint:summary
   exit 1
+fi
+if [[ $scanned_file_count -eq 0 ]]; then
+  warn "一个 .sh、.py 都没扫到（扫了 ${#SCAN_ROOTS[@]} 个目录：${SCAN_ROOTS[*]}），本阶段无对象可判"
+  exit 77
 fi
 ok "门禁自检通过：$scanned_file_count 个脚本（.sh 与 .py）、$checked_rejection_count 条拒绝都带了出路"

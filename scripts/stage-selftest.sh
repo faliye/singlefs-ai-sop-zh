@@ -46,7 +46,8 @@
 #   点名的样本名缺了或那一道里没有，列出那一道可点名的样本；并行度不是正整数）；77 无对象可判；78 准入不满足。
 #
 # 没有门禁目录、或者一个阶段都没找到时退 77，不报绿（rules/show-me-test.md「门禁不许假装通过」）。
-# 没配用例的阶段逐个 report_not_run，进门禁汇总的「本次未跑」。
+# 没配用例的阶段（样本目录里一条能登记的用例都没有的也算）、整道喂却只配了期望退 0 的用例的阶段，逐个 report_not_run，
+# 进门禁汇总的「本次未跑」，成功句的「仍未自证」也数它们。期望非 0 而没写 want= / # expect-want: 的用例判错。
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
@@ -71,7 +72,17 @@ while (($#)); do
     --list-items) list_items_only=1; shift ;;
     --jobs)
       if (($# < 2)); then case_parallelism="（缺值）"; shift; else case_parallelism="$2"; shift 2; fi ;;
-    *) gate_directory="$1"; shift ;;
+    -*)
+      say "  ✗ 认不出选项「$1」"
+      say "     → 怎么办：只认 --item、--list-items、--jobs 与一个门禁目录（用法见 stage-selftest.sh 的文件头）。"
+      exit 2 ;;
+    *)
+      if [[ -n "$gate_directory" ]]; then
+        say "  ✗ 给了两个门禁目录：「$gate_directory」与「$1」"
+        say "     → 怎么办：只给一个门禁目录；选项的值紧跟在选项后面（--jobs 8、--item <阶段名>）。"
+        exit 2
+      fi
+      gate_directory="$1"; shift ;;
   esac
 done
 [[ -n "$case_parallelism" ]] || case_parallelism="$(nproc)"
@@ -241,6 +252,22 @@ register_case() { # register_case <阶段名> <用例标签> <形态> <阶段文
   CASE_STAGE_NAMES+=("$1"); CASE_LABELS+=("$2"); CASE_KINDS+=("$3"); CASE_STAGES+=("$4"); CASE_SOURCES+=("$5")
   CASE_WANT_EXITS+=("$6"); CASE_FORCED+=("$7"); CASE_SERIAL+=("$8")
 }
+# 一道阶段登记完之后判两样，都进「仍未自证」、逐个 report_not_run：
+#   有样本目录或用例文件、却一条能跑的用例都没登记出来（目录里只有 README 这类）的，进 stages_without_cases；
+#   整道喂、有能跑的用例、却没有一条期望非 0 的（只配了绿用例，会不会红没验过），进 stages_without_red_cases。
+# 只点了样本的那一道不判第二样：点哪几份是点的人定的。
+stages_without_red_cases=()
+check_stage_registration() { # check_stage_registration <阶段名>，读 registered_before_stage 与 stage_red_case_count
+  local registered_index runnable_case_count=0
+  for ((registered_index = registered_before_stage; registered_index < ${#CASE_KINDS[@]}; registered_index++)); do
+    [[ "${CASE_KINDS[$registered_index]}" == unjudgeable ]] || runnable_case_count=$((runnable_case_count + 1))
+  done
+  if ((${#CASE_KINDS[@]} == registered_before_stage)); then stages_without_cases+=("$1"); return 0; fi
+  if ((runnable_case_count > 0 && stage_red_case_count == 0)) && { ((any_item_requested == 0)) || [[ -n "${whole_requested_stages[$1]-}" ]]; }; then
+    stages_without_red_cases+=("$1")
+  fi
+  return 0
+}
 
 for ((index = 0; index < ${#STAGE_NAMES[@]}; index++)); do
   name="${STAGE_NAMES[$index]}"
@@ -264,18 +291,29 @@ for ((index = 0; index < ${#STAGE_NAMES[@]}; index++)); do
     stage_serial=1; serial_stage_names+=("$name")
   fi
 
+  registered_before_stage=${#CASE_KINDS[@]}; stage_red_case_count=0
   if [[ "$form" == nested ]]; then
     while IFS= read -r case_file; do
       [[ -n "$case_file" ]] || continue
       case_label="$(basename "$case_file" .case.sh)"
       sample_is_fed "$name" "$case_label" || continue
-      want_exit="$(sed -n 's/^#[[:space:]]*expect-exit:[[:space:]]*//p' "$case_file" | head -1)"
+      want_exit="$(sed -n 's/^#[[:space:]]*expect-exit:[[:space:]]*//p' "$case_file" | head -1)"; want_exit="${want_exit%"${want_exit##*[![:space:]]}"}"
       if [[ -z "$want_exit" ]]; then
         register_case "$name" "$case_label" unjudgeable "$stage" "用例文件没写 # expect-exit:，判不了它该红还是该绿" "" 0 0
         continue
       fi
+      if [[ ! "$want_exit" =~ ^[0-9]+$ ]]; then
+        register_case "$name" "$case_label" unjudgeable "$stage" "# expect-exit: 写的「$want_exit」不是数，判不了它该红还是该绿" "" 0 0
+        continue
+      fi
+      if [[ "$want_exit" != 0 ]] && ! grep -qE '^#[[:space:]]*expect-want:.*[^[:space:]]' "$case_file"; then
+        register_case "$name" "$case_label" unjudgeable "$stage" "期望非 0 却没写 # expect-want:，因为别的原因红了也会算判对：写一句它自己的失败信息里的片段" "" 0 0
+        continue
+      fi
+      if [[ "$want_exit" != 0 ]]; then stage_red_case_count=$((stage_red_case_count + 1)); fi
       register_case "$name" "$case_label" nested "$stage" "$case_file" "$want_exit" "$stage_forced" "$stage_serial"
     done < <(find "$(dirname "$stage")" -maxdepth 1 -name '*.case.sh' | sort)
+    check_stage_registration "$name"
     continue
   fi
 
@@ -293,13 +331,19 @@ for ((index = 0; index < ${#STAGE_NAMES[@]}; index++)); do
       register_case "$name" "$kind" unjudgeable "$stage" "样本目录里没有 expect，判不了它该红还是该绿" "" 0 0
       continue
     fi
-    want_exit="$(sed -n 's/^exit=//p' "$sample_directory/expect" | head -1)"
+    want_exit="$(sed -n 's/^exit=//p' "$sample_directory/expect" | head -1)"; want_exit="${want_exit%"${want_exit##*[![:space:]]}"}"
     if [[ ! "$want_exit" =~ ^[0-9]+$ ]]; then
       register_case "$name" "$kind" unjudgeable "$stage" "expect 里没有 exit=<退出码>（或写的不是数），判不了它该红还是该绿" "" 0 0
       continue
     fi
+    if [[ "$want_exit" != 0 ]] && ! grep -qE '^want=.*[^[:space:]]' "$sample_directory/expect"; then
+      register_case "$name" "$kind" unjudgeable "$stage" "期望非 0 却没写 want=，因为别的原因红了也会算判对：写一句它自己的失败信息里的片段" "" 0 0
+      continue
+    fi
+    if [[ "$want_exit" != 0 ]]; then stage_red_case_count=$((stage_red_case_count + 1)); fi
     register_case "$name" "$kind" flat "$stage" "$sample_directory" "$want_exit" "$stage_forced" "$stage_serial"
   done
+  check_stage_registration "$name"
 done
 
 # ── 第二步：跑。每条用例把结果写进结果目录里它自己的那一格：state（done / setup-failed）、exit、output ──
@@ -345,7 +389,12 @@ done
 running_process_ids=(); started_process_ids=()
 for case_index in ${parallel_case_indexes[@]+"${parallel_case_indexes[@]}"}; do
   while ((${#running_process_ids[@]} >= case_parallelism)); do
-    wait -n "${running_process_ids[@]}" || true
+    # wait -n 带进程号是 bash 5.1 起才有的；env.sh 的下限是 4.3，旧版上退回等最早派出的那一条
+    if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+      wait -n "${running_process_ids[@]}" || true
+    else
+      wait "${running_process_ids[0]}" || true
+    fi
     still_running_process_ids=()
     for running_process_id in "${running_process_ids[@]}"; do
       if kill -0 "$running_process_id" 2>/dev/null; then still_running_process_ids+=("$running_process_id"); fi
@@ -411,8 +460,12 @@ if ((${#stages_without_cases[@]})); then
   done
   say "     一条永远不红的检查与没有这条检查，在门禁输出里长得一模一样：给它配用例，或者把这笔欠账记进项目的欠检查清单。"
 fi
+for stage_without_red_cases in ${stages_without_red_cases[@]+"${stages_without_red_cases[@]}"}; do
+  report_not_run "$stage_without_red_cases 只配了期望退 0 的用例，它会不会红没有验过（配一条期望非 0、写了 want= 或 # expect-want: 的用例）"
+done
+unproven_stage_count=$((${#stages_without_cases[@]} + ${#stages_without_red_cases[@]}))
 if ((wrong_case_count)); then
-  bad "$wrong_case_count 个用例判错（判对 $correct_case_count 个，$((${#stages_without_cases[@]})) 个阶段没有用例）"   # gate-lint:summary
+  bad "$wrong_case_count 个用例判错（判对 $correct_case_count 个，${#stages_without_cases[@]} 个阶段没有用例，${#stages_without_red_cases[@]} 个阶段只有绿用例）"   # gate-lint:summary
   howto "上面每一条写着它错在哪：退出码不对，或者输出里找不到 want / expect-want。" \
         "用例该改就改，检查坏了就改那个阶段——别两边一起改到自洽为止。"
   exit 1
@@ -429,4 +482,4 @@ if ((any_item_requested)); then
   ok "点名的 ${requested_counts}判得都对（$correct_case_count 个用例）：${requested_items[*]}；没点名的这一趟不喂；$parallelism_note"
   exit 0
 fi
-ok "有用例的阶段判得都对（$correct_case_count 个用例），$((${#stages_without_cases[@]})) 个阶段仍未自证；$parallelism_note"
+ok "有用例的阶段判得都对（$correct_case_count 个用例），$unproven_stage_count 个阶段仍未自证；$parallelism_note"

@@ -60,12 +60,25 @@ not_translated_re='^(README\.md|CHANGELOG\.md|GLOSSARY\.md)$'
 # 而 xargs sha256sum 在原来的当前目录里；从仓根跑时看不出来。
 # 排序显式钉成 C：清单的行序是判据的一部分，locale 一换（lib.sh 那三个 UTF-8 名字都没有时会沿用用户的）
 # 各语言仓与副本之间就凭空多出「清单不一致」「SOURCE-MANIFEST 落后」的假红。
-generate_manifest() { cd "$PACKAGE_ROOT" && translated_paths | LC_ALL=C sort | xargs sha256sum; }
+# xargs -d '\n'：一行一个路径，不让 xargs 按空白与引号再切（带引号的文件名照样算得出哈希）
+generate_manifest() { cd "$PACKAGE_ROOT" && translated_paths | LC_ALL=C sort | xargs -d '\n' sha256sum; }
 
 # 装进项目的副本（没有 .git）不带本仓的 CLAUDE.md（README「使用者」一节）：缺它不算没拷全，校验时两边都不比这一行
 copy_left_out=""
 if [[ ! -e "$PACKAGE_ROOT/.git" && ! -e "$PACKAGE_ROOT/CLAUDE.md" ]]; then copy_left_out="CLAUDE.md"; fi
-generate_compared_manifest() { cd "$PACKAGE_ROOT" && translated_paths | awk -v left_out="$copy_left_out" '$0 != left_out' | LC_ALL=C sort | xargs sha256sum; }
+generate_compared_manifest() { cd "$PACKAGE_ROOT" && translated_paths | awk -v left_out="$copy_left_out" '$0 != left_out' | LC_ALL=C sort | xargs -d '\n' sha256sum; }
+
+# 清单一行是「哈希  路径」，读它的地方（这里的 compared_manifest、i18n-sync.sh）按空白切字段：
+# 路径里带空白就切歪了，所以清单覆盖的文件名不许带空白，生成与校验之前先拦
+refuse_paths_with_whitespace() {
+  local paths_with_whitespace
+  paths_with_whitespace="$(translated_paths | grep '[[:space:]]' || true)"
+  [[ -n "$paths_with_whitespace" ]] || return 0
+  bad "清单覆盖的文件里有 $(grep -c . <<<"$paths_with_whitespace") 个文件名带空白，清单按空白切字段，没法记它们（清单没动）："
+  printf '%s\n' "$paths_with_whitespace" | sed 's/^/        /'
+  howto "把这几个文件改名，空格换成 -（git mv '<旧名>' <新名>），再重跑 bash scripts/manifest.sh --update"
+  exit 1
+}
 compared_manifest() { awk -v left_out="$copy_left_out" '$2 != left_out' "$MANIFEST_FILE"; }
 
 # ── 覆盖率：面向人的文本，两边都不沾就红 ────────────────
@@ -95,7 +108,12 @@ coverage() {
 
 if [[ "${1:-}" == "--update" ]]; then
   head1 "更新规则清单"
-  generate_manifest > "$MANIFEST_FILE"
+  refuse_paths_with_whitespace
+  # 先算进临时文件，算成了再写回：算到一半失败时清单还是原来那份，不留半截
+  manifest_draft="$(mktemp)"; trap 'rm -f "${manifest_draft:?}"' EXIT
+  generate_manifest > "$manifest_draft" || die "算清单的哈希时失败了（上面是 sha256sum 的原话），MANIFEST.sha256 没动" \
+    "照上面的原话修（多半是清单覆盖的文件读不了），再重跑 bash scripts/manifest.sh --update"
+  cat "$manifest_draft" > "$MANIFEST_FILE"
   ok "$MANIFEST_FILE  $(wc -l < "$MANIFEST_FILE") 条"
   say "        译文仓下次生成时抄走它，对账就靠这份。"
   exit 0
@@ -105,6 +123,7 @@ head1 "规则清单"
 [[ -f "$MANIFEST_FILE" ]] || { bad "缺 MANIFEST.sha256"
   howto "跑： bash scripts/manifest.sh --update"; exit 1; }
 
+refuse_paths_with_whitespace
 coverage_failed=0; coverage || coverage_failed=1
 
 if [[ $coverage_failed -eq 0 ]] && diff <(generate_compared_manifest) <(compared_manifest) >/dev/null 2>&1; then

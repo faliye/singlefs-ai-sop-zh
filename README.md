@@ -51,7 +51,7 @@
 | `CLAUDE.md` | **共享规范的入口。** 对话语言、分工判据，以及 `@` 引用 `rules/` 的那份清单 |
 | `rules/` | **规矩本身。** 一条一篇，都要能落到某个会失败的检查上 |
 | `scripts/` | **门禁脚本，这个仓最重要的部分。** 规矩的可执行形式 |
-| `skills/` | Claude Code skill：怎么跑门禁、怎么记决策 |
+| `skills/` | Claude Code skill：怎么跑门禁、怎么记决策、怎么终止会话 |
 | `agents/` | 共享 subagent 定义。**已纳入治理，当前为空**，约定见 `agents/INDEX.md` |
 | `templates/` | 项目侧 `CLAUDE.md` 与 `kb/` 的骨架 |
 | `install.sh` | 把这套东西接进一个项目 |
@@ -66,9 +66,11 @@
 git clone https://github.com/faliye/singlefs-ai-sop-install
 bash singlefs-ai-sop-install/sop-install.sh --lang zh --dest <你的项目>
 
-# 或者手动：自己 clone 对应语言的仓，再跑 install.sh
+# 或者手动：clone 到项目外面，去掉 .git 与 CLAUDE.md 拷进 .claude/singlefs-ai-sop，再跑 install.sh
+git clone https://github.com/faliye/singlefs-ai-sop-zh <项目外的目录>/singlefs-ai-sop-zh
+mkdir -p <你的项目>/.claude/singlefs-ai-sop
+rsync -a --exclude=/.git --exclude=/CLAUDE.md <项目外的目录>/singlefs-ai-sop-zh/ <你的项目>/.claude/singlefs-ai-sop/
 cd <你的项目>
-git clone https://github.com/faliye/singlefs-ai-sop-zh .claude/singlefs-ai-sop
 bash .claude/singlefs-ai-sop/install.sh
 ```
 
@@ -81,6 +83,7 @@ bash .claude/singlefs-ai-sop/install.sh
 | `.claude/scripts/*.sh` | 包装，`exec` 到共享脚本；里面不写逻辑 |
 | `.claude/skills/*/SKILL.md` | 桩，frontmatter 加一句指向共享正文 |
 | `.claude/agents/*.md` | agent 桩，同上（`agents/` 现在是空的，所以暂时不会铺） |
+| `.claude/warnings/.keep` | 警告记录的目录（`rules/pushback-discipline.md`） |
 | `.singlefs-ai-sop-version`（项目根） | 版本戳 |
 
 **已存在的文件一律不覆盖**，只报告差异。版本戳只在**没有一份落后于上游**时才刷新。
@@ -88,6 +91,9 @@ bash .claude/singlefs-ai-sop/install.sh
 kb 骨架、skill 桩这些是给项目改的。项目把接管的那几份写进 `.claude/install-owned`，一行一条 `<相对路径>  # 为什么`：
 `install.sh` 不再拿它们跟上游比，登记了的那份项目删掉了也不会被再铺回来。**代价是此后上游对它们的改动都不会再送到。**
 清单坏了（没写理由、或者写了 `install.sh` 根本不铺的路径）当场判红，版本戳不刷新。
+
+钩子不由 `install.sh` 注册：装完照 `scripts/claude-hooks/` 下各钩子文件头的写法，在项目的 `.claude/settings.json` 里注册，
+再跑 `bash .claude/singlefs-ai-sop/scripts/hooks-registered.sh` 确认；没注册的话门禁阶段「工具层的闸」判红。
 
 项目更新完副本，跑一次 `bash .claude/scripts/gate.sh`，版本对不上会报出来。
 

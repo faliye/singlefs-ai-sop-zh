@@ -15,11 +15,13 @@
 
 终止（挪走登记）：
   PreToolUse 调 Skill、skill 是 halt（或 `<前缀>:halt`）；或者 UserPromptSubmit 的提示是 `/halt` 起头的斜杠命令。
+  子 agent 里（输入带 agent_id）调的不动：登记是主会话的，子 agent 终止不该把主会话撤下。
   在会话登记目录（$CLAUDE_CONFIG_DIR/sessions）里找祖先进程的 <pid>.json，sessionId 与这一次的 session_id 相同才动：
   先整份写进留底目录（$CLAUDE_CONFIG_DIR/halted-sessions/<pid>.json），再从登记目录删掉。
   ListAgents 与 message-target-guard 都读登记目录，删掉之后别的会话列不出、发不到这个会话。
 醒来（挪回登记）：
-  UserPromptSubmit 的提示不是 /halt、也不是别的会话的消息与系统通知（<cross-session-message、<task-notification 这一类起头的），
+  UserPromptSubmit 的提示不是 /halt、也不是别的会话与子 agent 的消息、跨会话的通知、系统通知与本地命令的输出
+  （<cross-session-message、<agent-message、[Cross-session、<task-notification、<local-command- 这一类起头的，认法在 session-transcript.py 的 NOT_FROM_USER），
   就把留底目录里 sessionId 相同的那一份挪回登记目录。进程已经退出、或 procStart 对不上（pid 被别的进程重用了）的，只删留底不挪回；
   登记目录里已经有这个 pid 的登记（Claude Code 自己写回了）的，也只删留底。
 退出码：做了或不用做 0；输入不对、找不到自己的登记、读写失败 1（不拦，stderr 留一行原因）。
@@ -55,6 +57,7 @@ BREAK_SWITCHES = {
     "peer-message-wakes": "别的会话的消息不挪回",
     "foreign-registration-removed": "sessionId 对不上的登记不动",
     "dead-process-restored": "进程已经退出的只删留底",
+    "subagent-halt-unregisters": "子 agent 里调 halt 技能不动",
 }
 
 # 终止与「用户直接输入」的认法与收工钩子共用一份（session-transcript.py）
@@ -157,6 +160,8 @@ def judge_hook(hook_text: str) -> int:
     event = hook_input.get("hook_event_name")
     if event == "PreToolUse":
         tool_input = hook_input.get("tool_input") if isinstance(hook_input.get("tool_input"), dict) else {}
+        if hook_input.get("agent_id") and break_switch() != "subagent-halt-unregisters":
+            return EXIT_PASS
         if hook_input.get("tool_name") == "Skill" and HALT_SKILL.match(str(tool_input.get("skill") or "")):
             return unregister(session_id)
         return EXIT_PASS
@@ -174,8 +179,11 @@ OWN = "11111111-2222-3333-4444-555555555555"
 OTHER = "66666666-2222-3333-4444-555555555555"
 
 
-def skill_call(skill: str, session_id: str = OWN) -> str:
-    return json.dumps({"hook_event_name": "PreToolUse", "session_id": session_id, "tool_name": "Skill", "tool_input": {"skill": skill}})
+def skill_call(skill: str, session_id: str = OWN, agent_id: str = "") -> str:
+    hook_input = {"hook_event_name": "PreToolUse", "session_id": session_id, "tool_name": "Skill", "tool_input": {"skill": skill}}
+    if agent_id:
+        hook_input["agent_id"] = agent_id
+    return json.dumps(hook_input)
 
 
 def prompt_submit(prompt: str, session_id: str = OWN) -> str:
@@ -206,6 +214,13 @@ def run_hook_cases() -> list:
         ("sessionId 对不上的登记不动", skill_call("halt"), {own_name: foreign}, {}, EXIT_NOT_DONE, {own_name: foreign}, {}),
         ("用户直接输入挪回登记", prompt_submit("接着做"), {}, {own_name: registration}, EXIT_PASS, {own_name: registration}, {}),
         ("别的会话的消息不挪回", prompt_submit(PEER_MESSAGE), {}, {own_name: registration}, EXIT_PASS, {}, {own_name: registration}),
+        ("子 agent 里调 halt 技能不动", skill_call("halt", agent_id="a1"), {own_name: registration}, {}, EXIT_PASS, {own_name: registration}, {}),
+        ("子 agent 的消息不挪回", prompt_submit('<agent-message from="a53">\n做完了\n</agent-message>'), {}, {own_name: registration},
+         EXIT_PASS, {}, {own_name: registration}),
+        ("跨会话的空闲通知不挪回", prompt_submit('[Cross-session idle notice] "uds:/x.sock", went idle'), {}, {own_name: registration},
+         EXIT_PASS, {}, {own_name: registration}),
+        ("本地命令的输出不挪回", prompt_submit("<local-command-stdout>Compacted</local-command-stdout>"), {}, {own_name: registration},
+         EXIT_PASS, {}, {own_name: registration}),
         ("任务通知不挪回", prompt_submit("<task-notification>\n<task-id>b1</task-id>\n</task-notification>"), {},
          {own_name: registration}, EXIT_PASS, {}, {own_name: registration}),
         ("进程已经退出的只删留底", prompt_submit("接着做"), {}, {"0.json": dead}, EXIT_PASS, {}, {}),

@@ -16,6 +16,7 @@
       门禁阶段「项目根的新条目」。项目根下的条目取 git 跟踪的与没被 .gitignore 忽略的未跟踪的，各取第一层；
       相对 diff 基准（GATE_DIFF_BASE，单跑时按 lib.sh 的 diff_base 现算）新加的，每个都要登记。
       另判登记表本身：行写坏了（没写理由、理由太短、名字带 /、重复），或登记的条目不在、也不被 .gitignore 覆盖，判红。
+      条目不在时按目录再问一次 .gitignore（`target/` 这类只认目录的模式，目录不在时 git 不认它）。
       被忽略的条目不判：--staged 的临时树里它们本来就不在，判了两种跑法就对不上。它们只有钩子看得到。
   root-entries.py --hook
       Claude Code 钩子的判定（从 stdin 读钩子 JSON；在别的 python 里 import 进来调 judge_hook_input 也一样判，用法见它的说明）：
@@ -23,7 +24,8 @@
           写的是登记表本身，要用户在界面上确认（stdout 打 permissionDecision 为 ask 的 JSON，退 0）。
         PreToolUse 的 Bash：命令写到登记表（认法与 gate-overlap.py 的 bash_write_targets 同一份），要用户确认；
           另外记下项目根此刻有哪些条目（按 session_id 与 tool_use_id 存一份，状态目录 ROOT_ENTRY_GUARD_STATE_DIRECTORY，
-          默认 ${TMPDIR:-/tmp}/root-entry-guard）。
+          默认 ${TMPDIR:-/tmp}/root-entry-guard）。PostToolUse 读完就删；命令被别的钩子拒掉、PostToolUse 没来的那几份，
+          每次记新快照时把超过 SNAPSHOT_MAXIMUM_AGE_SECONDS（一天）的旧快照删掉。
         PostToolUse 的 Bash：与跑之前记下的比，多出来的条目里没登记的，报给 agent（退 2）。这一步在命令跑完之后，建出来的已经在了。
       判不了退 1（输入不是 JSON 对象、找不到项目根、Bash 跑之前没记下条目），Claude Code 照常放行，stderr 留一行原因。
 
@@ -40,6 +42,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 # 开跑之前先判准入与运行条件（rules/preflight-discipline.md）；不写 __pycache__：门禁跑到一半冒出一个未跟踪的目录，「工作区跑的过程中没变」就对不上
 sys.dont_write_bytecode = True
@@ -54,6 +57,10 @@ MINIMUM_REASON_CHARACTERS = 4
 RULE_REFERENCE = 'rules/command-safety.md「项目根下不新建文件与目录」'
 WRITING_TOOL_PATH_KEYS = {'Write': 'file_path', 'Edit': 'file_path', 'MultiEdit': 'file_path', 'NotebookEdit': 'notebook_path'}
 DEFAULT_STATE_DIRECTORY = os.path.join(os.environ.get('TMPDIR') or '/tmp', 'root-entry-guard')
+SNAPSHOT_MAXIMUM_AGE_SECONDS = 24 * 60 * 60
+SNAPSHOT_SUFFIX = '.json'
+SNAPSHOT_TEMPORARY_PREFIX = 'snapshot-writing-'
+
 
 EXIT_PASSED = 0
 EXIT_RED = 1
@@ -97,7 +104,11 @@ def git_first_components(project_root, *arguments):
 
 
 def is_ignored(project_root, entry_name):
-    return run_git(project_root, 'check-ignore', '-q', '--no-index', '--', entry_name).returncode == 0
+    """条目被 .gitignore 覆盖没有。只认目录的模式（`target/`）在目录不在时不命中，所以不在的再按目录问一次。"""
+    if run_git(project_root, 'check-ignore', '-q', '--no-index', '--', entry_name).returncode == 0:
+        return True
+    return (not os.path.lexists(os.path.join(project_root, entry_name))
+            and run_git(project_root, 'check-ignore', '-q', '--no-index', '--', entry_name + '/').returncode == 0)
 
 
 def judge_gate(project_root):
@@ -198,7 +209,7 @@ def judge_writing_tool(project_root, tool_input, path_key, session_directory):
 
 
 def snapshot_path(state_directory, session_id, tool_use_id):
-    return os.path.join(state_directory, f'{session_id}-{tool_use_id}.json')
+    return os.path.join(state_directory, f'{session_id}-{tool_use_id}{SNAPSHOT_SUFFIX}')
 
 
 def root_entries_now(project_root):
@@ -221,9 +232,28 @@ def judge_bash_before(project_root, tool_input, state_directory, session_id, too
 
 def record_snapshot(project_root, state_directory, session_id, tool_use_id):
     os.makedirs(state_directory, exist_ok=True)
-    with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=state_directory, delete=False) as snapshot_file:
+    remove_stale_snapshots(state_directory)
+    with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=state_directory, prefix=SNAPSHOT_TEMPORARY_PREFIX, delete=False) as snapshot_file:
         json.dump(root_entries_now(project_root), snapshot_file)
     os.replace(snapshot_file.name, snapshot_path(state_directory, session_id, tool_use_id))
+
+
+def remove_stale_snapshots(state_directory):
+    """删掉超过 SNAPSHOT_MAXIMUM_AGE_SECONDS 的旧快照与写到一半的临时文件：PostToolUse 没来的那几份不会有人再读。
+    只删这个钩子自己起名的文件（.json 结尾、或临时文件前缀起头），目录里别的东西不碰；删不掉的照常放过。"""
+    oldest_kept_time = time.time() - SNAPSHOT_MAXIMUM_AGE_SECONDS
+    try:
+        directory_entries = list(os.scandir(state_directory))
+    except OSError:
+        return
+    for directory_entry in directory_entries:
+        if not (directory_entry.name.endswith(SNAPSHOT_SUFFIX) or directory_entry.name.startswith(SNAPSHOT_TEMPORARY_PREFIX)):
+            continue
+        try:
+            if directory_entry.is_file(follow_symlinks=False) and directory_entry.stat(follow_symlinks=False).st_mtime < oldest_kept_time:
+                os.remove(directory_entry.path)
+        except OSError:
+            continue
 
 
 def judge_bash_after(project_root, state_directory, session_id, tool_use_id):

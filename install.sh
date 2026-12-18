@@ -4,7 +4,7 @@
 # 把本 SOP 接进一个项目（任一语言版本，目录名统一为 .claude/singlefs-ai-sop）。
 #
 # 用法（在项目根跑）：
-#   git clone <singlefs-ai-sop> .claude/singlefs-ai-sop
+#   先把本包拷进 .claude/singlefs-ai-sop，不带 .git 与本包的 CLAUDE.md（README「装到一个项目里」）
 #   bash .claude/singlefs-ai-sop/install.sh
 #
 # 原则：已存在的文件一律不覆盖，只报告；每一步写完都回读验证。
@@ -17,7 +17,8 @@ ROOT="${1:-$PWD}"
 [[ -d "$ROOT" ]] || die "目标目录不存在：$ROOT" \
   "先建好项目目录，或把它作为第一个参数传进来： bash install.sh <项目根>"
 ROOT="$(cd "$ROOT" && pwd)"
-[[ "$ROOT" != "$PACKAGE_ROOT" ]] || die "不能装到自己身上" \
+# 按物理路径比：经软链接调本脚本时 PACKAGE_ROOT 是链接那一侧的路径，只比 pwd 就认不出是同一个目录
+[[ "$(cd "$ROOT" && pwd -P)" != "$(cd "$PACKAGE_ROOT" && pwd -P)" ]] || die "不能装到自己身上" \
   "在**项目**根跑，不是在 SOP 包里跑：" \
   "cd <你的项目> && bash .claude/singlefs-ai-sop/install.sh"
 
@@ -120,8 +121,7 @@ for template_file in "$PACKAGE_ROOT"/templates/kb/*.md; do
 done
 
 # 警告记录的落点（rules/pushback-discipline.md）
-# 只铺一个指路的占位文件，不铺格式说明——格式只许有一处，在那条规则里
-# （rules/kb-discipline.md 第 4 条：同一个事实只许有一处权威记录）。
+# 只铺一个指路的占位文件，不铺格式说明：格式只在那条规则里写一处，别处抄一份就会和它对不上。
 put ".claude/warnings/.keep" <<'KEEP'
 # 警告记录放这里，按日期一天一个 YYYY-MM-DD.md。
 # 反对过而对方仍然坚持时，那条警告写进当天这份文件；别处一律链过来，不抄第二份。

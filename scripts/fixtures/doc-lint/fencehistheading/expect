@@ -1,0 +1,3 @@
+exit=1
+want=decisions.md:9
+want=正文不许写"（原为 <旧值>）"，直接改成现行值

@@ -3,7 +3,7 @@
 # admission: always Claude Code 在每一次 Bash 工具调用之前调它，每条命令都要现判
 # run-condition: command python3
 # Claude Code 的 PreToolUse 钩子（Bash 工具）：命令里有按模式找进程的写法（pgrep 或 pkill 带 -f / --full，或 killall），执行前拒绝；
-#   管道末段是只转输出的命令（tail、head、sed 这类）、后面又接 && / || / `; … $?` 拿它的退出码下判断的，也在执行前拒绝
+#   管道末段是只转输出的命令（tail、head、sed 这类）、后面又接 && / ||，或者 `;`、换行之后读 `$?` 拿它的退出码下判断的，也在执行前拒绝
 #   （rules/command-safety.md「管道里的退出码不是你想要的那个」；判据是 pattern-process.py 的 PIPE_INTO_RELAY_FILTER，引号里的内容不看、只留 `$?`）。
 #
 # 规则：rules/command-safety.md「`pkill -f` / `killall` 一律禁用」。scripts/shell-lint.sh 的 S2、S3 只扫脚本文件，
@@ -35,7 +35,7 @@
 # 手喂一条看效果： printf '%s' '{"tool_name":"Bash","tool_input":{"command":"…"}}' | bash 本文件
 #
 # 管不到的（实测；判别力样本在 scripts/fixtures/pattern-process-guard/）：
-#   漏判——前缀不在 CMD_POS 里的：timeout 5 …、nohup …、nice -n 19 …、watch '…'、ssh 主机 '…' 后面跟着的那条命令；
+#   漏判——包装命令带不是选项也不是数的值的（sudo -u 用户 pkill …、timeout -s KILL 5 …）、watch '…'、ssh 主机 '…' 后面跟着的那条命令；pkill 与 -f 之间夹着带汉字的词；
 #         eval 带引号的参数（eval 后面不带引号的判得到）；变量里拼出来的命令；
 #         先写进脚本文件再执行的：cat > x.sh <<'EOF' 的正文按数据去掉，之后的 bash x.sh 这一步看不到文件内容
 #         （脚本文件归 shell-lint 管，前提是它在 shell-lint 的扫描范围里）。
@@ -44,8 +44,9 @@
 #   判不准——heredoc 所在的那一行按标点切出它属于哪条命令，不管引号：引号里的 ; | ( 会切错，切错时按「不进 shell」算；
 #         同一行开了几个 heredoc 的，按次序各找各的收尾行。
 HOOK_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# 每一条 Bash 都要过这里：判的那一支只 source preflight.sh（lib.sh 要查 gawk、定义一批函数，判的时候用不上），弄坏开关的值不认与自证时再 source lib.sh
+# 每一条 Bash 都要过这里：判的那一支只 source preflight.sh 与 claude-hook-lib.sh（lib.sh 要查 gawk、定义一批函数，判的时候用不上），弄坏开关的值不认与自证时再 source lib.sh
 source "$HOOK_DIRECTORY/../preflight.sh"
+source "$HOOK_DIRECTORY/../claude-hook-lib.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
 JUDGE_SCRIPT="$(cd "$HOOK_DIRECTORY/.." && pwd)/pattern-process.py"
 case "${PATTERN_PROCESS_GUARD_BREAK:-}" in
@@ -104,6 +105,7 @@ if [[ "${1:-}" == "--selftest" ]]; then
   exit 0
 fi
 
+require_hook_judge_script "$JUDGE_SCRIPT"
 judge_exit_code=0
 python3 "$JUDGE_SCRIPT" --hook || judge_exit_code=$?
 case "$judge_exit_code" in

@@ -7,8 +7,15 @@
 每个登记目录里跳过了几个文件现数出来，交给调用方报进统计。
 
 一次只看一个文件的调用方（钩子）用 is_walked_relative_path 判这个文件在不在上面的范围里。
+后缀对得上、却不是普通文件的（坏软链接、指向目录的软链接）不交给调用方读，逐个记进 unreadable_paths，由调用方照「只跑了一部分」报。
 
-不单独跑，由 relay-timing-lint.py、duplicate-definitions.py、code-length.py 与 code-name-lint.py（只用 default_root）按路径载入（preflight.py 的 load_package_module），函数照原名调；
+调用方共用的两件小事也在这里：
+  checked_repository_root(仓库根) → 仓库根在、是目录时返回解析过的路径；不在打 ✗ 与出路、返回 None，调用方退 2。
+  repository_root_for_check(参数, 脚本名) → `--check [仓库根]` 的参数取仓库根（不给取 default_root），用法不对或仓库根不在时同上。
+  report_not_run(说明) → 跳过的一项照 rules/show-me-test.md「只跑了一部分」报：打一行「本次未跑」，
+    gate.sh 导出了 GATE_NOT_RUN_FILE 时往里追加一行（格式同 lib.sh 的 report_not_run），变量不在时不写。
+
+不单独跑，由 relay-timing-lint.py、duplicate-definitions.py、code-length.py、code-name-lint.py（不走目录，用仓库根与 report_not_run）与 soft-links.py（只用 report_not_run）按路径载入（preflight.py 的 load_package_module），函数照原名调；
 不给仓库根时判哪个仓（default_root）也在这里，两边一样。
 """
 import dataclasses
@@ -31,6 +38,7 @@ SKIPPED_DIRECTORY_NAMES = (".git", "target", "node_modules", "__pycache__")
 class SourceWalk:
     relative_paths: list        # 相对仓根、以 / 分隔，按目录序排好
     frozen_file_counts: dict    # 冻结证据目录 → 在里面跳过的、后缀对得上的文件数
+    unreadable_paths: list = dataclasses.field(default_factory=list)  # 后缀对得上、却不是普通文件的（坏软链接这类），没交给调用方读
 
 
 def scanned_top_directories(repository_root: pathlib.Path) -> tuple:
@@ -48,10 +56,15 @@ def walk_source_files(repository_root: pathlib.Path, suffixes: tuple, root_files
     """root_files=False 只给调用方的弄坏开关用：不收仓根那一层的文件。"""
     frozen_directories = EVIDENCE_EXCLUDE.frozen_evidence_directories(repository_root)
     frozen_file_counts = {directory: 0 for directory in frozen_directories}
-    relative_paths = []
+    relative_paths, unreadable_paths = [], []
     if root_files:
-        relative_paths += [name for name in sorted(os.listdir(repository_root))
-                           if not name.startswith(".") and name.endswith(suffixes) and (repository_root / name).is_file()]
+        for name in sorted(os.listdir(repository_root)):
+            if name.startswith(".") or not name.endswith(suffixes):
+                continue
+            if (repository_root / name).is_file():
+                relative_paths.append(name)
+            elif (repository_root / name).is_symlink():
+                unreadable_paths.append(name)
     for top_directory in scanned_top_directories(repository_root):
         for directory, subdirectories, file_names in os.walk(repository_root / top_directory):
             subdirectories[:] = sorted(name for name in subdirectories if name not in SKIPPED_DIRECTORY_NAMES)
@@ -63,8 +76,38 @@ def walk_source_files(repository_root: pathlib.Path, suffixes: tuple, root_files
                 if frozen_directory is not None:
                     frozen_file_counts[frozen_directory] += 1
                     continue
+                if not (pathlib.Path(directory) / file_name).is_file():
+                    unreadable_paths.append(relative_path)
+                    continue
                 relative_paths.append(relative_path)
-    return SourceWalk(relative_paths, frozen_file_counts)
+    return SourceWalk(relative_paths, frozen_file_counts, unreadable_paths)
+
+
+def checked_repository_root(repository_root: pathlib.Path):
+    """仓库根在、是目录 → 解析过的路径；否则打 ✗ 与出路，返回 None（调用方退 2）。"""
+    if repository_root.is_dir():
+        return repository_root.resolve()
+    print(f"  ✗ 仓库根{'不是目录' if repository_root.exists() else '不存在'}：{repository_root}")
+    print("     → 怎么办：给仓库的根目录，或者在仓里跑、不给参数（判当前目录所在的 git 仓）。")
+    return None
+
+
+def repository_root_for_check(arguments: list, script_name: str):
+    """`--check [仓库根]` → 解析过的仓库根；用法不对、仓库根不在时打 ✗ 与出路，返回 None（调用方退 2）。"""
+    if not arguments or arguments[0] != "--check" or len(arguments) > 2:
+        print(f"  ✗ 用法：{script_name} --check [仓库根]，或 {script_name} --selftest")
+        print("     → 怎么办：门禁里跑 --check，改了这份脚本先跑 --selftest。")
+        return None
+    return checked_repository_root(pathlib.Path(arguments[1]) if len(arguments) == 2 else default_root())
+
+
+def report_not_run(description: str) -> None:
+    """跳过的一项照「只跑了一部分」报：打一行，gate.sh 给了 GATE_NOT_RUN_FILE 时往里追加一行（变量不在时不写）。"""
+    print(f"  ! 本次未跑（这不是通过）：{description}")
+    not_run_file = os.environ.get("GATE_NOT_RUN_FILE", "")
+    if not_run_file:
+        with open(not_run_file, "a", encoding="utf-8", errors="backslashreplace") as not_run_handle:
+            not_run_handle.write(description.replace("\n", " ") + "\n")
 
 
 def is_walked_relative_path(repository_root: pathlib.Path, relative_path: str, suffixes: tuple) -> bool:

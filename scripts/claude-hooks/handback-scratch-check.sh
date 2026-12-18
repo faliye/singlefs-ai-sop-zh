@@ -184,7 +184,8 @@ run_selftest() {
   mkdir -p "$own_area/deep/variable-copy/.git"; printf '副本\n' > "$own_area/deep/variable-copy/README"
   make_build_directory "$own_area/relative-target"
   make_build_directory "$fake_home/tilde-target"
-  mkdir -p "$own_area/pushd-copy/.git" "$own_area/gitc-copy/.git" "$own_area/py-copy/.git" "$own_area/newline-copy/.git" \
+  mkdir -p "$own_area/with space copy/.git"
+  mkdir -p "$own_area/pushd-copy/.git" "$own_area/gitc-copy/.git" "$own_area/py-copy/.git" "$own_area/newline-copy/.git" "$own_area/herestring-copy/.git" \
     "$temporary_root/tmp.selftest-mktemp/repo/.git"
   mkdir -p "$own_area/wt-copy"; printf 'gitdir: %s/.git/worktrees/wt-copy\n' "$selftest_project" > "$own_area/wt-copy/.git"
   make_build_directory "$selftest_project/target"
@@ -256,6 +257,9 @@ run_selftest() {
   bash_call "CARGO_TARGET_DIR=~/tilde-target cargo build"
   bash_call "pushd $own_area && git clone -q src pushd-copy && popd"
   bash_call "git -C $own_area clone -q src gitc-copy"
+  bash_call "git clone -q src \"$own_area/with space copy\""
+  bash_call "read -r first <<< hello
+git -C $own_area clone -q src herestring-copy"
   bash_call "ls
 cd $own_area && cp -a src newline-copy"
   bash_call "python3 - <<'EOF'
@@ -336,7 +340,9 @@ print(json.dumps(hook_input, ensure_ascii=False))' "$main_transcript" "$selftest
   expect_handback "~ 按家目录展开" 2 "编译目录  $fake_home/tilde-target" "" "$subagent_stop_input"
   expect_handback "pushd 当 cd 跟" 2 "仓副本  $own_area/pushd-copy" "" "$subagent_stop_input"
   expect_handback "-C <目录> 管它那一段" 2 "仓副本  $own_area/gitc-copy" "" "$subagent_stop_input"
+  expect_handback "引号括起来、带空格的路径也认" 2 "仓副本  $own_area/with space copy" "" "$subagent_stop_input"
   expect_handback "换行之后的 cd 也跟" 2 "仓副本  $own_area/newline-copy" "" "$subagent_stop_input"
+  expect_handback "<<< 之后那一行建的也拦" 2 "仓副本  $own_area/herestring-copy" "" "$subagent_stop_input"
   expect_handback "喂给解释器的 heredoc 正文里的路径算提到" 2 "仓副本  $own_area/py-copy" "" "$subagent_stop_input"
   expect_handback "mktemp 输出的目录下面建的也拦" 2 "仓副本  $temporary_root/tmp.selftest-mktemp/repo" "" "$subagent_stop_input"
   expect_handback "工作树单列" 2 "工作树  $own_area/wt-copy" "" "$subagent_stop_input"
@@ -362,7 +368,7 @@ print(json.dumps(hook_input, ensure_ascii=False))' "$main_transcript" "$selftest
   expect_handback "输入不是 JSON 不拦" 1 "不是 JSON 对象" "" "不是 JSON"
   # 删到只剩 unit-target，之后看放行
   rm -rf "${own_area:?}/nested/work3" "${own_area:?}/runner/mutation-target" "${own_area:?}/rsync-copy" "${own_area:?}/relative-target" \
-    "${fake_home:?}/tilde-target" "${own_area:?}/pushd-copy" "${own_area:?}/gitc-copy" "${own_area:?}/newline-copy" "${own_area:?}/py-copy" \
+    "${fake_home:?}/tilde-target" "${own_area:?}/pushd-copy" "${own_area:?}/gitc-copy" "${own_area:?}/with space copy" "${own_area:?}/newline-copy" "${own_area:?}/herestring-copy" "${own_area:?}/py-copy" \
     "${temporary_root:?}/tmp.selftest-mktemp" "${own_area:?}/wt-copy" "${own_area:?}/deep/variable-copy" "${own_area:?}/background-target" \
     "${own_area:?}/unnotified-target" "${own_area:?}/open-background-target"
   # ── 交回之前（PreToolUse）：说明要写在这一次要交回的报告里 ──
@@ -371,6 +377,14 @@ print(json.dumps(hook_input, ensure_ascii=False))' "$main_transcript" "$selftest
     "$(handback_input SubagentHandback implementer "没删 $own_area/unit-target-old：留给主 agent")"
   expect_handback "交回之前拦：只把路径当出处引一下" 2 "编译目录  $own_area/unit-target" "" \
     "$(handback_input SubagentHandback implementer "实测在副本 \`$own_area/unit-target\` 上跑，全绿")"
+  expect_handback "交回之前拦：说明词在别的小句里（已删…；没删的：无）" 2 "编译目录  $own_area/unit-target" "" \
+    "$(handback_input SubagentHandback implementer "已删 $own_area/unit-target（12K）；没删的：无")"
+  expect_handback "交回之前拦：当出处引、说明词在后一小句" 2 "编译目录  $own_area/unit-target" "" \
+    "$(handback_input SubagentHandback implementer "在副本 $own_area/unit-target 上跑的，日志保留在报告末尾")"
+  expect_handback "交回之前拦：英文说明词只按整词认" 2 "编译目录  $own_area/unit-target" "" \
+    "$(handback_input SubagentHandback implementer "$own_area/unit-target bookkeeping done")"
+  expect_handback "路径在前、说明词在同一小句里放行" 0 "" "" "$(handback_input SubagentHandback implementer "$own_area/unit-target：保留给主 agent 复跑")"
+  expect_handback "英文整词的说明放行" 0 "" "" "$(handback_input SubagentHandback implementer "$own_area/unit-target kept for the rerun")"
   expect_handback "交回报告里写了一行没删与全路径就放行" 0 "" "" "$(handback_input SubagentHandback implementer "没删 $own_area/unit-target：主 agent 要复跑")"
   expect_handback "全路径结尾带 / 也认" 0 "" "" "$(handback_input SubagentHandback implementer "没删 $own_area/unit-target/：主 agent 要复跑")"
   expect_handback "全路径后面紧跟汉字也认" 0 "" "" "$(handback_input SubagentHandback implementer "没删 $own_area/unit-target因为主 agent 要复跑")"

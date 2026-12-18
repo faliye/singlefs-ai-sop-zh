@@ -18,6 +18,46 @@ run_scripted "number-name-sync/简称里多一处空白仍判不符" 1 "登记�
 printf '// 照 D1（旧名字）办。\n' > "$number_name_project/src/a.rs"
 run_scripted "number-name-sync/简称与登记位不符判红" 1 "登记处是「数据可移动性」" -- \
   bash "$SCRIPTS/number-name-sync.sh" "$number_name_project"
+# 编译目录认 CACHEDIR.TAG：叫 target 的普通目录照扫，带标记的 build/ 不扫
+mkdir -p "$number_name_project/build"
+printf '// 照 D1（编译目录里的旧名）办。\n' > "$number_name_project/build/b.rs"
+printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$number_name_project/build/CACHEDIR.TAG"
+printf '// 照 D1（数据可移动性）办。\n' > "$number_name_project/src/a.rs"
+run_scripted "number-name-sync/带 CACHEDIR.TAG 的编译目录不扫" 0 "编号与简称一致" -- \
+  bash "$SCRIPTS/number-name-sync.sh" "$number_name_project"
+mkdir -p "$number_name_project/target"
+printf '// 照 D1（target 里的旧名）办。\n' > "$number_name_project/target/a.rs"
+run_scripted "number-name-sync/叫 target 的普通目录照扫" 1 "target/a.rs:1" -- \
+  bash "$SCRIPTS/number-name-sync.sh" "$number_name_project"
+rm -rf "${number_name_project:?}/target" "${number_name_project:?}/build"
+# 登记简称里带别的编号时，引用处里面的编号带不带简称都算一致（rules/kb-discipline.md 第 5 条）；里面那个简称写错不归这一处判，外层的名字写错照红
+number_name_inner_project="$temporary_directory/number-name-inner"; mkdir -p "$number_name_inner_project/.claude/kb/decisions" "$number_name_inner_project/src"
+printf '## D1 数据可移动性 —— 已定\n\n正文。\n' > "$number_name_inner_project/.claude/kb/decisions/01-a.md"
+printf '## D2 基于 D1 的索引 —— 已定\n\n正文。\n' > "$number_name_inner_project/.claude/kb/decisions/02-b.md"
+printf '// 照 D2（基于 D1 的索引）办，也照 D2（基于 D1（数据可移动性） 的索引）办。\n' > "$number_name_inner_project/src/a.rs"
+run_scripted "number-name-sync/内层编号带不带简称都算一致" 0 "编号与简称一致" -- \
+  bash "$SCRIPTS/number-name-sync.sh" "$number_name_inner_project"
+number_name_inner_wrong_project="$temporary_directory/number-name-inner-wrong"; mkdir -p "$number_name_inner_wrong_project/src"
+cp -R "$number_name_inner_project/.claude" "$number_name_inner_wrong_project/.claude"
+printf '// 照 D2（基于 D1（数据可移动性） 的旧索引）办。\n' > "$number_name_inner_wrong_project/src/a.rs"
+run_scripted "number-name-sync/内层带简称时外层名字写错照红" 1 "登记处是「基于 D1 的索引」" -- \
+  bash "$SCRIPTS/number-name-sync.sh" "$number_name_inner_wrong_project"
+# 去掉内层括注之后「D1（数据可移动性）的」成了「D1的」，与登记的「D1 的」差的那个空格两边都去掉再比（与 doc-lint 的 normalize 同）
+number_name_inner_tight_project="$temporary_directory/number-name-inner-tight"; mkdir -p "$number_name_inner_tight_project/src"
+cp -R "$number_name_inner_project/.claude" "$number_name_inner_tight_project/.claude"
+printf '// 照 D2（基于 D1（数据可移动性）的索引）办。\n' > "$number_name_inner_tight_project/src/a.rs"
+run_scripted "number-name-sync/内层括注后面没留空格也算一致" 0 "编号与简称一致" -- \
+  bash "$SCRIPTS/number-name-sync.sh" "$number_name_inner_tight_project"
+# .md 里隔着空格的半角括注 `D1 (名字)` 也是引用，名字写错照红；源码里紧跟的半角括号（`D1(k)`）是代码，不认
+number_name_half_width_project="$temporary_directory/number-name-half-width"; mkdir -p "$number_name_half_width_project/src" "$number_name_half_width_project/records"
+cp -R "$number_name_inner_project/.claude" "$number_name_half_width_project/.claude"
+printf '照 D1 (数据可移动) 办。\n' > "$number_name_half_width_project/records/note.md"
+printf 'let arm = D1(k);\n' > "$number_name_half_width_project/src/a.rs"
+run_scripted "number-name-sync/半角括注的名字写错判红" 1 "records/note.md:1  D1 写的「数据可移动」" -- \
+  bash "$SCRIPTS/number-name-sync.sh" "$number_name_half_width_project"
+printf '照 D1 (数据可移动性) 办，选项「重跑 D1 (Recommended)」照抄，`D1 (raw)` 是命令，D18 (28) 是次数。\n' > "$number_name_half_width_project/records/note.md"
+run_scripted "number-name-sync/半角括注写对、代码与照抄的原话不认" 0 "编号与简称一致" -- \
+  bash "$SCRIPTS/number-name-sync.sh" "$number_name_half_width_project"
 # 不符超过 15 处时默认只列前 15 处并给出看全量的开关；NUMBER_NAME_SYNC_VERBOSE=1 逐处全列
 for number_name_line_index in $(seq 1 16); do printf '// 第 %s 处照 D1（旧名字）办。\n' "$number_name_line_index"; done > "$number_name_project/src/a.rs"
 run_scripted "number-name-sync/超过 15 处默认截断并指出全量开关" 1 "另有 1 处；全量清单：NUMBER_NAME_SYNC_VERBOSE=1" -- \
@@ -25,7 +65,7 @@ run_scripted "number-name-sync/超过 15 处默认截断并指出全量开关" 1
 run_scripted "number-name-sync/全量开关下第 16 处也列出来" 1 "src/a.rs:16  D1 写的「旧名字」" -- \
   env NUMBER_NAME_SYNC_VERBOSE=1 bash "$SCRIPTS/number-name-sync.sh" "$number_name_project"
 mkdir -p "$temporary_directory/number-name-none"
-run_scripted "number-name-sync/没有 kb 退 77" 77 "" -- \
+run_scripted "number-name-sync/没有 kb 退 77" 77 "没有登记位可比，本阶段无对象可判" -- \
   bash "$SCRIPTS/number-name-sync.sh" "$temporary_directory/number-name-none"
 run_scripted "number-name-sync/仓根不在要给出路" 2 "找不到仓根" -- bash "$SCRIPTS/number-name-sync.sh" "$temporary_directory/number-name-no-such-root"
 # 登记了自定义 kb 目录（rules/kb-discipline.md）：登记位与扫描范围都跟着它走，不是默认的 .claude/kb
@@ -61,7 +101,7 @@ printf '照 D1（别的名字）办。\n' > "$number_name_project/.claude/demo-s
 run_scripted "number-name-sync/副本按 I18N 的 family 认、不扫" 0 "扫 1 个文件" -- bash "$number_name_project/.claude/demo-sop/scripts/number-name-sync.sh" "$number_name_project"
 
 # ── 转发计时：它自己的红绿样本还判得对吗 ──────────────
-run_scripted "relay-timing-lint/自证 16 个样本判得对" 0 "自证：16 个红绿样本判得对" -- \
+run_scripted "relay-timing-lint/自证 20 个样本判得对" 0 "自证：20 个红绿样本判得对" -- \
   python3 "$SCRIPTS/relay-timing-lint.py" --selftest
 # 不给仓库根时判当前目录所在的仓：按本文件的位置往上数两层的话，装在包里时数到的是包根的上一层，被判的仓一个文件都没扫
 relay_timing_scenario_directory="$temporary_directory/relay-timing-root"; mkdir -p "$relay_timing_scenario_directory/outer/nested/package/scripts" "$relay_timing_scenario_directory/project/research"
@@ -71,9 +111,15 @@ printf 'import subprocess\nimport time\n\n\ndef relay():\n    process = subproce
   > "$relay_timing_scenario_directory/project/research/relay.py"
 run_scripted "relay-timing-lint/不给仓库根时判当前目录所在的仓" 1 "research/relay.py:7" -- \
   bash -c 'cd "$1/research" && python3 "$2/relay-timing-lint.py" --check' relay_default_root "$relay_timing_scenario_directory/project" "$relay_timing_scenario_directory/outer/nested/package/scripts"
+printf 'def broken(:\n' > "$relay_timing_scenario_directory/project/research/broken.py"
+run_scripted "relay-timing-lint/解析不了的文件报进本次未跑" 1 "本次未跑（这不是通过）：转发计时：research/broken.py 解析不了" "not-run-file: 转发计时：research/broken.py 解析不了" -- \
+  bash -c 'GATE_NOT_RUN_FILE="$1.not-run" python3 "$2" --check "$1"; exit_code=$?; sed "s/^/not-run-file: /" "$1.not-run"; exit "$exit_code"' \
+  relay_timing_not_run "$relay_timing_scenario_directory/project" "$SCRIPTS/relay-timing-lint.py"
+run_scripted "relay-timing-lint/--check 时弱判据开关设着拒绝" 2 "RELAY_TIMING_LINT_IGNORE_OUTPUT=1 设着" -- \
+  env RELAY_TIMING_LINT_IGNORE_OUTPUT=1 python3 "$SCRIPTS/relay-timing-lint.py" --check "$relay_timing_scenario_directory/project"
 
 # ── 同名定义：红绿样本与弄坏开关 ──────────────────────
-run_scripted "duplicate-definitions/自证 15 个样本判得对、4 个弄坏开关都红" 0 "自证：15 个红绿样本判得对；4 个弄坏开关逐个打开" -- \
+run_scripted "duplicate-definitions/自证 20 个样本判得对、4 个弄坏开关都红" 0 "自证：20 个红绿样本判得对；4 个弄坏开关逐个打开" -- \
   python3 "$SCRIPTS/duplicate-definitions.py" --selftest
 duplicate_definitions_project="$temporary_directory/duplicate-definitions"; mkdir -p "$duplicate_definitions_project/scripts" "$duplicate_definitions_project/evidence" "$duplicate_definitions_project/.claude"
 printf 'def closure_names(tree):\n    return []\n\n\ndef closure_names(closure):\n    return closure\n' > "$duplicate_definitions_project/scripts/library.py"
@@ -88,6 +134,16 @@ run_scripted "duplicate-definitions/改名之后判绿、冻结证据不判" 0 "
   python3 "$SCRIPTS/duplicate-definitions.py" --check "$duplicate_definitions_project"
 run_scripted "duplicate-definitions/一个文件都没有退 77" 77 "本轮无对象可判" -- \
   python3 "$SCRIPTS/duplicate-definitions.py" --check "$duplicate_definitions_project/.claude"
+# 解析不了的与坏软链接照「只跑了一部分」逐个报进 GATE_NOT_RUN_FILE；仓库根不在、--check 时弄坏开关设着，都退 2 给出路
+printf 'def twice(:\n' > "$duplicate_definitions_project/scripts/broken.py"; ln -s /nonexistent/target.py "$duplicate_definitions_project/scripts/dangling.py"
+run_scripted "duplicate-definitions/解析不了的与坏软链接报进本次未跑" 0 "本次未跑（这不是通过）：同名定义：scripts/broken.py 解析不了" \
+  "not-run-file: 同名定义：scripts/broken.py 解析不了" "not-run-file: 同名定义：scripts/dangling.py 不是普通文件" -- \
+  bash -c 'GATE_NOT_RUN_FILE="$1.not-run" python3 "$2" --check "$1"; exit_code=$?; sed "s/^/not-run-file: /" "$1.not-run"; exit "$exit_code"' \
+  duplicate_definitions_not_run "$duplicate_definitions_project" "$SCRIPTS/duplicate-definitions.py"
+run_scripted "duplicate-definitions/仓库根不在退 2" 2 "仓库根不存在" "→ 怎么办" -- \
+  python3 "$SCRIPTS/duplicate-definitions.py" --check "$duplicate_definitions_project/no-such-directory"
+run_scripted "duplicate-definitions/--check 时弄坏开关设着拒绝" 2 "DUPLICATE_DEFINITIONS_BREAK=shell-skipped 设着" -- \
+  env DUPLICATE_DEFINITIONS_BREAK=shell-skipped python3 "$SCRIPTS/duplicate-definitions.py" --check "$duplicate_definitions_project"
 
 # ── 代码文件长度：一个代码文件不算注释不超过 2000 行 ──────────────
 run_scripted "code-length/自证样本都判得对、8 个弄坏开关都红" 0 "个样本判得对（数行" "8 个弄坏开关逐个打开" -- \
@@ -104,6 +160,15 @@ run_scripted "code-length/正好 2000 行判绿" 0 "查了 2 个代码文件" "�
   python3 "$SCRIPTS/code-length.py" --check "$code_length_project"
 run_scripted "code-length/一个代码文件都没有退 77" 77 "本轮无对象可判" -- \
   python3 "$SCRIPTS/code-length.py" --check "$code_length_project/.claude"
+ln -s /nonexistent/target.py "$code_length_project/src/dangling.py"
+run_scripted "code-length/坏软链接报进本次未跑、不抛调用栈" 0 "本次未跑（这不是通过）：代码文件长度：src/dangling.py 不是普通文件" "读不出的 1 个：src/dangling.py" -- \
+  python3 "$SCRIPTS/code-length.py" --check "$code_length_project"
+run_scripted "code-length/仓库根不在退 2" 2 "仓库根不存在" "→ 怎么办" -- \
+  python3 "$SCRIPTS/code-length.py" --check "$code_length_project/no-such-directory"
+run_scripted "code-length/弄坏开关的值不认拒绝" 2 "CODE_LENGTH_BREAK 的值不认：no-such-switch" -- \
+  env CODE_LENGTH_BREAK=no-such-switch python3 "$SCRIPTS/code-length.py" --selftest
+run_scripted "code-length/钩子里弄坏开关设着拒绝" 2 "CODE_LENGTH_BREAK=growth-allowed 设着" -- \
+  bash -c 'echo "{}" | CODE_LENGTH_BREAK=growth-allowed python3 "$1" --hook' code_length_hook_switch "$SCRIPTS/code-length.py"
 
 # ── 工具层的闸：钩子注册着没有、自证过不过 ──────────────
 hooks_project="$temporary_directory/hooks-registered"; mkdir -p "$hooks_project/.claude/hooks"
@@ -204,6 +269,30 @@ hooks_scenario_directory="$temporary_directory/hooks-registered-directory"; make
 printf 'scripts/guards  # 工程脚本统一挪进项目仓根 scripts/\n' > "$hooks_scenario_directory/project/.claude/hooks-directory"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$hooks_scenario_directory/project/scripts/guards/guard.sh"
 run_scripted "hooks-registered/登记了自定义钩子目录就扫那里" 1 "而 $hooks_scenario_directory/project/scripts/guards 与装进来的副本里共有" "它们一个都没注册" -- bash "$hooks_scenario_directory/package/scripts/hooks-registered.sh" "$hooks_scenario_directory/project"
+# 仓根不存在：不判的话仓根成了空串，去读 /.claude/settings.json
+run_scripted "hooks-registered/仓根不存在判红" 1 "找不到仓根" -- bash "$SCRIPTS/hooks-registered.sh" "$temporary_directory/hooks-no-such-root"
+# 注册要「跑的就是它」：命令词，或解释器后面第一个词；带目录时目录的末几段是钩子目录。只在命令里提到文件名、跑的是别处的同名文件都不算。
+# .py 钩子：文件名带 - 的照判注册；只用下划线的当钩子 import 的库，不判。每个场景一个目录（后台跑的用例不许共用目录）
+make_command_position_scenario() { # make_command_position_scenario <目录> <注册的命令> [带 python-guard.py]
+  make_hooks_package "$1/package"; mkdir -p "$1/project/.claude/hooks"
+  printf '#!/usr/bin/env bash\n# hook-events: PreToolUse:Bash\nexit 0\n' > "$1/project/.claude/hooks/local-guard.sh"
+  printf 'VALUE = 1\n' > "$1/project/.claude/hooks/guard_library.py"
+  [[ -z "${3:-}" ]] || printf 'import sys\nsys.exit(0)\n' > "$1/project/.claude/hooks/python-guard.py"
+  python3 -c 'import json, sys; print(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": sys.argv[1]}]}]}}, ensure_ascii=False))' \
+    "$2" > "$1/project/.claude/settings.json"
+}
+make_command_position_scenario "$temporary_directory/hooks-mentioned-only" "echo 以后再接 local-guard.sh"
+run_scripted "hooks-registered/命令里只提到文件名不算注册" 1 "local-guard.sh  要挂的事件" -- \
+  bash "$temporary_directory/hooks-mentioned-only/package/scripts/hooks-registered.sh" "$temporary_directory/hooks-mentioned-only/project"
+make_command_position_scenario "$temporary_directory/hooks-elsewhere" "bash /elsewhere/other-project/local-guard.sh"
+run_scripted "hooks-registered/跑的是别处的同名文件不算注册" 1 "local-guard.sh  要挂的事件" -- \
+  bash "$temporary_directory/hooks-elsewhere/package/scripts/hooks-registered.sh" "$temporary_directory/hooks-elsewhere/project"
+make_command_position_scenario "$temporary_directory/hooks-command-word" 'bash "$CLAUDE_PROJECT_DIR"/.claude/hooks/local-guard.sh'
+run_scripted "hooks-registered/钩子目录下的那一份算注册，只用下划线的 .py 不判" 0 "1 个钩子都注册着" -- \
+  bash "$temporary_directory/hooks-command-word/package/scripts/hooks-registered.sh" "$temporary_directory/hooks-command-word/project"
+make_command_position_scenario "$temporary_directory/hooks-python-hook" 'bash "$CLAUDE_PROJECT_DIR"/.claude/hooks/local-guard.sh' with-python-hook
+run_scripted "hooks-registered/没注册的 .py 钩子判红" 1 "python-guard.py  要挂的事件" -- \
+  bash "$temporary_directory/hooks-python-hook/package/scripts/hooks-registered.sh" "$temporary_directory/hooks-python-hook/project"
 # 由合并入口分派的子判据：入口注册着、点名了它、挂在它声明的每个事件（带工具名的照 matcher）上，三条都成立才算注册着；缺哪条报哪条
 hooks_scenario_directory="$temporary_directory/hooks-dispatched"; make_hooks_package "$hooks_scenario_directory/package"; mkdir -p "$hooks_scenario_directory/project/.claude/hooks"
 dispatch_project="$hooks_scenario_directory/project"
@@ -384,7 +473,7 @@ run_scripted "gate-reuse-check/自证的每种情形都判得对" 0 "gate-reuse-
   bash "$SCRIPTS/claude-hooks/gate-reuse-check.sh" --selftest
 
 # ── 项目根的新条目：根下新加的文件与目录要登记（rules/command-safety.md「项目根下不新建文件与目录」）──
-run_scripted "root-entry-guard/自证的每种情形都判得对" 0 "root-entry-guard 自证：15 种情形判得都对" -- \
+run_scripted "root-entry-guard/自证的每种情形都判得对" 0 "root-entry-guard 自证：21 种情形判得都对" -- \
   bash "$SCRIPTS/claude-hooks/root-entry-guard.sh" --selftest
 root_entries_repository="$temporary_directory/root-entries"; mkdir -p "$root_entries_repository/.claude" "$root_entries_repository/docs"
 git -C "$root_entries_repository" init -q
@@ -418,6 +507,21 @@ run_scripted "root-entries/重复登记判红" 1 ".claude/root-entries:2 重复�
 mkdir -p "$temporary_directory/root-entries-not-git"
 run_scripted "root-entries/不在 git 仓里退 77" 77 "不在 git 仓里" -- \
   python3 "$SCRIPTS/root-entries.py" "$temporary_directory/root-entries-not-git"
+# .gitignore 写的是只认目录的 target/，目录此刻不在（刚克隆、--staged 的临时树）：登记项照样算被覆盖
+root_entries_directory_pattern="$temporary_directory/root-entries-directory-pattern"; mkdir -p "$root_entries_directory_pattern/.claude" "$root_entries_directory_pattern/docs"
+git -C "$root_entries_directory_pattern" init -q; printf 'target/\n' > "$root_entries_directory_pattern/.gitignore"; printf '说明\n' > "$root_entries_directory_pattern/docs/a.md"
+printf 'target  # cargo 的编译目录，工具每次重建\n' > "$root_entries_directory_pattern/.claude/root-entries"
+git -C "$root_entries_directory_pattern" add -A; git -C "$root_entries_directory_pattern" -c user.name=t -c user.email=t@t commit -qm base
+run_scripted "root-entries/只认目录的忽略模式、目录不在时登记项不红" 0 "登记表 1 条都指得到" -- \
+  env GATE_DIFF_BASE=HEAD python3 "$SCRIPTS/root-entries.py" "$root_entries_directory_pattern"
+# 钩子记快照时清掉超过一天的旧快照（PostToolUse 没来的那几份），别的文件与新快照不动
+root_entries_state_directory="$temporary_directory/root-entries-hook-state"; mkdir -p "$root_entries_state_directory"
+printf '[]\n' > "$root_entries_state_directory/stale-session-old-tool.json"; touch -d '2 days ago' "$root_entries_state_directory/stale-session-old-tool.json"
+printf '[]\n' > "$root_entries_state_directory/fresh-session-tool.json"; printf 'x\n' > "$root_entries_state_directory/unrelated.txt"; touch -d '2 days ago' "$root_entries_state_directory/unrelated.txt"
+run_scripted "root-entries/钩子记快照时清掉超过一天的旧快照" 0 "left: fresh-session-tool.json" "left: s-u1.json" "left: unrelated.txt" "left-count: 3" -- \
+  bash -c 'printf "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"},\"session_id\":\"s\",\"tool_use_id\":\"u1\",\"cwd\":\"%s\"}" "$2" \
+    | ROOT_ENTRY_GUARD_STATE_DIRECTORY="$1" CLAUDE_PROJECT_DIR="$2" python3 "$3" --hook || exit $?; left_entries="$(ls "$1")"; sed "s/^/left: /" <<<"$left_entries"; echo "left-count: $(grep -c . <<<"$left_entries")"' \
+  root_entries_snapshots "$root_entries_state_directory" "$root_entries_directory_pattern" "$SCRIPTS/root-entries.py"
 
 # ── 软链接：仓里不放软链接，确实要留的登记进项目根的 .claude/soft-link-exempt（rules/command-safety.md「仓里不放软链接」）──
 soft_links_repository="$temporary_directory/soft-links"; mkdir -p "$soft_links_repository/.claude" "$soft_links_repository/docs"
@@ -457,9 +561,17 @@ run_scripted "soft-links/--staged-from 把源仓工作区里没跟踪的一起�
 soft_links_not_git="$temporary_directory/soft-links-not-git"; mkdir -p "$soft_links_not_git"; ln -s /etc/hostname "$soft_links_not_git/hostname-link"
 run_scripted "soft-links/不在 git 仓里照样扫文件系统" 1 "不在 git 仓里：只扫了文件系统" "hostname-link  （没跟踪的，指向 /etc/hostname）" -- \
   python3 "$SCRIPTS/soft-links.py" "$soft_links_not_git"
+soft_links_not_git_clean="$temporary_directory/soft-links-not-git-clean"; mkdir -p "$soft_links_not_git_clean/docs"; printf '说明\n' > "$soft_links_not_git_clean/docs/a.md"
+run_scripted "soft-links/不在 git 仓里、文件系统里没红也不算通过" 77 "本次未跑（这不是通过）：软链接：" "暂存区没查，这一轮不算通过" -- \
+  python3 "$SCRIPTS/soft-links.py" "$soft_links_not_git_clean"
+# 文件名不是 UTF-8 的软链接照样列出来（那几个字节写成 \x..），不抛异常
+soft_links_byte_names="$temporary_directory/soft-links-byte-names"; mkdir -p "$soft_links_byte_names"; git -C "$soft_links_byte_names" init -q
+python3 -c 'import os, sys; os.symlink(b"a.md", os.path.join(os.fsencode(sys.argv[1]), b"\xb1\xea.md"))' "$soft_links_byte_names"
+run_scripted "soft-links/文件名不是 UTF-8 的软链接照样列出" 1 "仓里有 1 个软链接没在" '\xb1\xea.md  （没跟踪的，指向 a.md）' -- \
+  python3 "$SCRIPTS/soft-links.py" "$soft_links_byte_names"
 
 # ── 代号：新加的行里拿代号指东西 ──────────────────────
-run_scripted "code-name-lint/自证 21 个样本判得对、10 个弄坏开关都红" 0 "自证：21 个红绿样本判得对；10 个弄坏开关逐个打开" -- \
+run_scripted "code-name-lint/自证 27 个样本判得对、10 个弄坏开关都红" 0 "自证：27 个红绿样本判得对；10 个弄坏开关逐个打开" -- \
   python3 "$SCRIPTS/code-name-lint.py" --selftest
 code_name_repository="$temporary_directory/code-name"; mkdir -p "$code_name_repository/records" "$code_name_repository/.claude"
 git -C "$code_name_repository" init -q
@@ -476,6 +588,16 @@ run_scripted "code-name-lint/登记过的编号体系不判" 1 "有 2 处拿代�
 printf 'MR[0-9+  # 变异名，登记在 kb 的变异表\nSC[0-9]+\n' > "$code_name_repository/.claude/code-names"
 run_scripted "code-name-lint/登记表正则写坏、没写理由判红" 1 "code-names:1 正则写坏了" "code-names:2 没写理由" -- \
   python3 "$SCRIPTS/code-name-lint.py" --check "$code_name_repository"
+# diff 解析：文件名带空格（git 在路径后面补制表符）、新加的行以「++ 」起头（-U0 下显示成「+++ …」）、用户配了 diff.mnemonicPrefix，都照判
+code_name_diff_repository="$temporary_directory/code-name-diff-forms"; mkdir -p "$code_name_diff_repository/docs"
+git -C "$code_name_diff_repository" init -q
+printf '# 甲\n' > "$code_name_diff_repository/docs/带 空格.md"; printf '# 乙\n\n正文。\n' > "$code_name_diff_repository/docs/plus.md"
+git -C "$code_name_diff_repository" add -A; git -C "$code_name_diff_repository" -c user.name=t -c user.email=t@t commit -qm init
+git -C "$code_name_diff_repository" config diff.mnemonicPrefix true
+printf '# 甲\n\n第 5a 批交回。\n' > "$code_name_diff_repository/docs/带 空格.md"
+printf '# 乙\n++ 一行以两个加号起头\n\n正文。\n\n第 7c 批交回。\n' > "$code_name_diff_repository/docs/plus.md"
+run_scripted "code-name-lint/带空格的文件名、++ 起头的行、mnemonicPrefix 都照判" 1 "docs/带 空格.md:3  5a" "docs/plus.md:6  7c" "有 2 处拿代号" -- \
+  env GATE_DIFF_BASE=HEAD python3 "$SCRIPTS/code-name-lint.py" --check "$code_name_diff_repository"
 # 一份 .md 自己用 doc-lint:not-numbers 声明过的标号，只在这一份里放行
 code_name_declared_repository="$temporary_directory/code-name-declared"; mkdir -p "$code_name_declared_repository/records"
 git -C "$code_name_declared_repository" init -q
@@ -486,6 +608,18 @@ printf '\nPQ14 那一格照旧。\n' >> "$code_name_declared_repository/records/
 printf '\nPQ14 那一格照旧。\n' >> "$code_name_declared_repository/records/schedule.md"
 run_scripted "code-name-lint/本页声明过的标号只在本页放行" 1 "records/schedule.md:3  PQ14" "有 1 处拿代号" -- \
   python3 "$SCRIPTS/code-name-lint.py" --check "$code_name_declared_repository"
+# 读不出的 .md（不是 UTF-8）照「只跑了一部分」逐个报进 GATE_NOT_RUN_FILE；弄坏开关在 --check 时设着、或值不认，都拒绝
+code_name_unreadable_repository="$temporary_directory/code-name-unreadable"; mkdir -p "$code_name_unreadable_repository/docs"
+git -C "$code_name_unreadable_repository" init -q; printf '# 甲\n' > "$code_name_unreadable_repository/docs/a.md"
+git -C "$code_name_unreadable_repository" add -A; git -C "$code_name_unreadable_repository" -c user.name=t -c user.email=t@t commit -qm init
+printf '# 甲\n\n新加一行。\n' > "$code_name_unreadable_repository/docs/a.md"; printf '\xb1\xea\n' > "$code_name_unreadable_repository/docs/gbk.md"
+run_scripted "code-name-lint/读不出的 .md 报进本次未跑" 0 "本次未跑（这不是通过）：代号：docs/gbk.md 读不出（不是 UTF-8）" "not-run-file: 代号：docs/gbk.md 读不出" -- \
+  bash -c 'GATE_NOT_RUN_FILE="$1.not-run" GATE_DIFF_BASE=HEAD python3 "$2" --check "$1"; exit_code=$?; sed "s/^/not-run-file: /" "$1.not-run"; exit "$exit_code"' \
+  code_name_not_run "$code_name_unreadable_repository" "$SCRIPTS/code-name-lint.py"
+run_scripted "code-name-lint/--check 时弄坏开关设着拒绝" 2 "CODE_NAME_LINT_BREAK=fences-read 设着" -- \
+  env CODE_NAME_LINT_BREAK=fences-read python3 "$SCRIPTS/code-name-lint.py" --check "$code_name_unreadable_repository"
+run_scripted "code-name-lint/弄坏开关的值不认拒绝" 2 "CODE_NAME_LINT_BREAK 的值不认：no-such-switch" -- \
+  env CODE_NAME_LINT_BREAK=no-such-switch python3 "$SCRIPTS/code-name-lint.py" --selftest
 
 # ── 历史条目编号：本次新增的条目撞了已有的号 ──────────────
 # 样本是中文的：在英文、日文仓里跑自证也要按中文判，语言由 HISTORY_ORDINAL_LANG 钉住。
@@ -531,7 +665,55 @@ run_scripted "history-ordinal/登记了自定义 kb 目录就扫那里" 1 "处�
   bash "$SCRIPTS/history-ordinal.sh" "$history_repository"
 run_scripted "history-ordinal/非中文的仓报未实现退 77，不报没有撞号" 77 "en 未实现" -- \
   env HISTORY_ORDINAL_LANG=en bash "$SCRIPTS/history-ordinal.sh" "$history_repository"
+# 取键的三种边界（history-ordinal-keys.py）：编号就是点名词后面那个括号时照样按点名词分组；列表项形态的条目也取键；围栏里的示例条目不取键
+make_history_repository() { # make_history_repository <目录> <建档时的内容>：建一个只有一份变更史、已提交的仓
+  mkdir -p "$1/.claude/kb"; git -C "$1" init -q
+  printf '%s' "$2" > "$1/.claude/kb/decisions-history.md"
+  git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@t commit -qm init
+}
+history_repository="$temporary_directory/history-mention-ordinal"
+make_history_repository "$history_repository" $'# 变更史\n\n## 实验\n\n### 2026-09-17\n\n#### E12（其二）：丙\n'
+printf '\n#### E12（其二）：丁\n' >> "$history_repository/.claude/kb/decisions-history.md"
+run_scripted "history-ordinal/点名词后面紧跟编号时按点名词分组，撞号判红" 1 "E12（其二）" "处撞号" -- \
+  bash "$SCRIPTS/history-ordinal.sh" "$history_repository"
+history_repository="$temporary_directory/history-list-entry"
+make_history_repository "$history_repository" $'# 变更史\n\n## 决策\n\n### 2026-09-17\n- 已定项 8（其一）：甲\n- 见 2026-09-16（其一）：引用别的条目不是条目\n'
+printf -- '- 已定项 8（其一）：乙\n' >> "$history_repository/.claude/kb/decisions-history.md"
+run_scripted "history-ordinal/列表项形态的条目撞号判红" 1 "已定项 8（其一）" "处撞号" -- \
+  bash "$SCRIPTS/history-ordinal.sh" "$history_repository"
+history_repository="$temporary_directory/history-fenced-example"
+make_history_repository "$history_repository" $'# 变更史\n\n## 决策\n\n### 2026-09-17\n\n#### 已定项 7（其一）：真条目\n'
+printf '\n~~~markdown\n#### 已定项 7（其一）：围栏里的示例\n~~~\n' >> "$history_repository/.claude/kb/decisions-history.md"
+run_scripted "history-ordinal/围栏里的示例条目不算撞号" 0 "没有撞号" -- \
+  bash "$SCRIPTS/history-ordinal.sh" "$history_repository"
 unset HISTORY_ORDINAL_LANG
+
+# ── 链接指向：几种链接写法、节序号与扫到 0 份（link-targets.py；基本用例在 selftest.sh 的 link-targets 一节）──
+link_targets_in_directory=(bash -c 'cd "$1" && python3 "$2/link-targets.py"' link_targets_in_directory)
+link_targets_forms_project="$temporary_directory/link-targets-forms"; mkdir -p "$link_targets_forms_project/docs/带 空格"
+printf '# 说明\n' > "$link_targets_forms_project/docs/带 空格/说明.md"
+{ printf '# 目标\n'; for section_index in $(seq 1 12); do printf '\n## 第 %s 节\n' "$section_index"; done; } > "$link_targets_forms_project/docs/target.md"
+printf '# 甲\n\n[说明](带%%20空格/说明.md)、[说明](<带 空格/说明.md> "标题")；[目标](target.md) 第十一节，target.md 第 12 节。\n' > "$link_targets_forms_project/docs/a.md"
+run_scripted "link-targets/尖括号、标题、百分号转义与十以上的中文节号都认得" 0 "3 份文档、3 条相对链接、2 处" -- "${link_targets_in_directory[@]}" "$link_targets_forms_project" "$SCRIPTS"
+printf '[坏一](missing-with-title.md "标题")\n[坏二](<missing angle.md>)\n[坏三][ref]\n\n[ref]: missing-reference.md\n\n见 target.md 第九十九节。\n' > "$link_targets_forms_project/docs/b.md"
+run_scripted "link-targets/带标题、尖括号、引用式的坏链接与非链接的节号都判红" 1 \
+  "docs/b.md:1 链接 [坏一](missing-with-title.md)" "docs/b.md:2 链接 [坏二](<missing angle.md>)" "docs/b.md:5 链接 [ref]:(missing-reference.md)" \
+  "指「target.md 第九十九节」，而那个文档只有 12 个 ## 节" -- "${link_targets_in_directory[@]}" "$link_targets_forms_project" "$SCRIPTS"
+# 「<文件名>.md:<行号>」后面跟着的引文、「」里照抄的原句：里面的节号指的是别的东西，不算这份文档的节号
+printf '# 丙\n\n见 target.md:22：「登记第九十九节的条件下不够判」。\n\n照 target.md 的原话「登记第九十九节」办。\n\n[目标](target.md)「第九十九节」\n' > "$link_targets_forms_project/docs/c.md"
+cat > "$temporary_directory/link-targets-quote-check.sh" <<'CHECK'
+cd "$1" && output="$(python3 "$2/link-targets.py" 2>&1)"
+printf 'docs/c.md 报了 %s 处\n' "$(grep -c 'docs/c.md' <<<"$output")"
+CHECK
+run_scripted "link-targets/行号后面的引文与「」里的节号不算指向" 0 "docs/c.md 报了 0 处" -- bash "$temporary_directory/link-targets-quote-check.sh" "$link_targets_forms_project" "$SCRIPTS"
+rm -f "$link_targets_forms_project/docs/c.md"
+link_targets_cache_project="$temporary_directory/link-targets-cache"; mkdir -p "$link_targets_cache_project/target" "$link_targets_cache_project/build"
+printf '# 甲\n\n[坏](missing-in-plain-target.md)\n' > "$link_targets_cache_project/target/a.md"
+printf '# 乙\n\n[坏](missing-in-cache.md)\n' > "$link_targets_cache_project/build/b.md"
+printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$link_targets_cache_project/build/CACHEDIR.TAG"
+run_scripted "link-targets/叫 target 的普通目录照扫、带 CACHEDIR.TAG 的编译目录不扫" 1 "文档指向失效 1 处" "target/a.md:3" -- "${link_targets_in_directory[@]}" "$link_targets_cache_project" "$SCRIPTS"
+mkdir -p "$temporary_directory/link-targets-empty"
+run_scripted "link-targets/一份文档都没有退 77" 77 "本阶段无对象可判" -- "${link_targets_in_directory[@]}" "$temporary_directory/link-targets-empty" "$SCRIPTS"
 
 # ── 本地阶段判别力：项目在 .claude/gate.d/ 里接的阶段，自己会不会红 ──
 make_demo_flat_stage() { # make_demo_flat_stage <门禁目录>：扁平形态的样本阶段 10-demo.sh（有 bad.txt 就拒）与它的红绿两个样本
@@ -614,6 +796,34 @@ make_demo_flat_stage "$stage_selftest_project/.claude/gate.d"
 printf '#!/usr/bin/env bash\necho "  通过：没有样本的阶段"\n' > "$stage_selftest_project/.claude/gate.d/20-nosample.sh"
 run_scripted "stage-selftest/没有样本的阶段逐个报本次未跑" 0 "本次未跑（这不是通过）：20-nosample 没有判别力用例" -- \
   bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d"
+# 有样本目录、里面却一条能登记的用例都没有（只有 README）：照没配用例报，不算已自证
+stage_selftest_project="$temporary_directory/stage-selftest-readme-only"; mkdir -p "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red" "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/green" "$stage_selftest_project/.claude/gate.d/fixtures/20-readme.sh"
+make_demo_flat_stage "$stage_selftest_project/.claude/gate.d"
+printf '#!/usr/bin/env bash\necho "  通过：只有说明的阶段"\n' > "$stage_selftest_project/.claude/gate.d/20-readme.sh"
+printf '样本以后再配\n' > "$stage_selftest_project/.claude/gate.d/fixtures/20-readme.sh/README"
+run_scripted "stage-selftest/样本目录里一条用例都没有照没配用例报" 0 "本次未跑（这不是通过）：20-readme 没有判别力用例" "1 个阶段仍未自证" -- \
+  bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d"
+# 只配了绿用例的阶段：会不会红没验过，报本次未跑，成功句的「仍未自证」数它
+stage_selftest_project="$temporary_directory/stage-selftest-only-green"; mkdir -p "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red" "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/green" "$stage_selftest_project/.claude/gate.d/fixtures/20-green.sh/green"
+make_demo_flat_stage "$stage_selftest_project/.claude/gate.d"
+printf '#!/usr/bin/env bash\necho "  通过：恒绿"\n' > "$stage_selftest_project/.claude/gate.d/20-green.sh"
+printf 'exit=0\n' > "$stage_selftest_project/.claude/gate.d/fixtures/20-green.sh/green/expect"
+run_scripted "stage-selftest/只有绿用例的阶段不算已自证" 0 "本次未跑（这不是通过）：20-green 只配了期望退 0 的用例" "1 个阶段仍未自证" -- \
+  bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d"
+# 期望非 0 而没写 want：因为别的原因红了也算判对，判错；两种形态各一条。expect-exit 行尾带空白照认，写的不是数判错
+stage_selftest_project="$temporary_directory/stage-selftest-red-without-want"; mkdir -p "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red" "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/green" "$stage_selftest_project/.claude/gate.d/always-red"
+make_demo_flat_stage "$stage_selftest_project/.claude/gate.d"
+printf 'exit=1\n' > "$stage_selftest_project/.claude/gate.d/fixtures/10-demo.sh/red/expect"
+printf '#!/usr/bin/env bash\necho "  拒绝：恒红"; exit 1\n' > "$stage_selftest_project/.claude/gate.d/always-red/always-red.sh"
+printf '#!/usr/bin/env bash\n# expect-exit: 1\n' > "$stage_selftest_project/.claude/gate.d/always-red/red.case.sh"
+printf '#!/usr/bin/env bash\n# expect-exit: 1 \n# expect-want: 恒红\n' > "$stage_selftest_project/.claude/gate.d/always-red/trailing-space.case.sh"
+printf '#!/usr/bin/env bash\n# expect-exit: 一\n# expect-want: 恒红\n' > "$stage_selftest_project/.claude/gate.d/always-red/not-a-number.case.sh"
+run_scripted "stage-selftest/期望非 0 而没写 want 判错" 1 "期望非 0 却没写 want=" "期望非 0 却没写 # expect-want:" \
+  "trailing-space   判得对" "写的「一」不是数" "3 个用例判错" -- \
+  bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d"
+# 认不出的选项不当成门禁目录：用法错退 2
+run_scripted "stage-selftest/认不出的选项退 2" 2 "认不出选项「--job」" -- \
+  bash "$SCRIPTS/stage-selftest.sh" "$stage_selftest_project/.claude/gate.d" --job 1
 # 一个阶段都没配样本：一个样本都没判，是无对象可判，不许报「判得都对」
 stage_selftest_project="$temporary_directory/stage-selftest-no-samples"; mkdir -p "$stage_selftest_project/.claude/gate.d/fixtures"
 printf '#!/usr/bin/env bash\necho "  通过"\n' > "$stage_selftest_project/.claude/gate.d/10-demo.sh"
@@ -775,6 +985,20 @@ linked_stage_repository="$temporary_directory/script-modes-link-ok"; mkdir -p "$
 run_scripted "script-modes/符号链接判它指向的那一份（可执行就过）" 0 "查了 1 个脚本" -- bash "$SCRIPTS/script-modes.sh" "$linked_stage_repository/.claude/gate.d"
 linked_stage_repository="$temporary_directory/script-modes-link-bad"; mkdir -p "$linked_stage_repository"; make_linked_stage_repository "$linked_stage_repository" -x
 run_scripted "script-modes/符号链接指向的那一份不可执行要红" 1 "指向的 .claude/stages/probe.sh 在暂存区里是 100644" -- bash "$SCRIPTS/script-modes.sh" "$linked_stage_repository/.claude/gate.d"
+# 射程给相对路径：按当前目录解，不按仓根解
+relative_modes_repository="$temporary_directory/script-modes-relative"; mkdir -p "$relative_modes_repository/docs" "$relative_modes_repository/scripts"
+git -C "$relative_modes_repository" init -q
+printf '#!/usr/bin/env bash\necho hi\n' > "$relative_modes_repository/scripts/tool.sh"; chmod +x "$relative_modes_repository/scripts/tool.sh"; : > "$relative_modes_repository/docs/.keep"
+git -C "$relative_modes_repository" add -A
+run_scripted "script-modes/射程给相对路径按当前目录解" 0 "查了 1 个脚本" -- \
+  bash -c 'cd "$1/docs" && bash "$2" ../scripts' script_modes_relative "$relative_modes_repository" "$SCRIPTS/script-modes.sh"
+# 仓根下的 fixtures/ 与更深的 fixtures/ 一样不看：样本故意不可执行
+root_fixtures_repository="$temporary_directory/script-modes-root-fixtures"; mkdir -p "$root_fixtures_repository/fixtures"
+git -C "$root_fixtures_repository" init -q
+printf '#!/usr/bin/env bash\necho hi\n' > "$root_fixtures_repository/tool.sh"; chmod +x "$root_fixtures_repository/tool.sh"
+printf '#!/usr/bin/env bash\necho sample\n' > "$root_fixtures_repository/fixtures/not-executable.sh"
+git -C "$root_fixtures_repository" add -A
+run_scripted "script-modes/仓根下的 fixtures 不看" 0 "查了 1 个脚本" -- bash "$SCRIPTS/script-modes.sh" "$root_fixtures_repository"
 
 # 日期的下界只在被查目录本身是 git 仓顶层时才问 git。不这么限，`git -C` 会一路往上找：
 # 目录嵌在一个更晚才开始的仓里时（SOP 副本放在项目的 .claude/ 下就是这种形状），拿外层仓的第一个提交当下界，

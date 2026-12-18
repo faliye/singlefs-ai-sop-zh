@@ -14,13 +14,15 @@
 
 判据：to 去掉行尾的 ` [ref]` 之后，长得像一个会话的名字，而 Claude Code 的会话登记里没有一个进程还在的会话对得上它 ⇒ 拒绝。
   像会话的名字：`(编号) 标题`；`<目录名>-<编号>`（目录名是登记里某个会话的工作目录名、这次的工作目录名，
-    或会话记录目录 $CLAUDE_CONFIG_DIR/projects 下某个目录名以 `-` 切开的任一段末尾，目录名本身带 `-` 的也认得出）；会话 ID（UUID）。
+    或会话记录目录 $CLAUDE_CONFIG_DIR/projects 下某个目录名以 `-` 切开的任一段末尾，目录名本身带 `-` 的也认得出；
+    编号是 DEFAULT_NAME_NUMBER 那种形状，`fix-reviewer` 这类子 agent 名不算）；会话 ID（UUID）。
+  带 ` [ref]` 而本机对不上的放行：别的机器上、云端的会话照 ListAgents 那一行的名字与 [ref] 发，本机登记里本来就没有它。
   对得上：名字逐字相同；或者编号相同（标题会改，编号不变）；或者会话 ID 相同。
   进程还在：登记里的 pid 在 /proc 下有目录。
   别的 to（子 agent 名、队友名、main、agentId）不判，放行。
 退出码：拒绝 2（这一次不发，stderr 交给 agent）；放行 0；判不了 1（照常发，stderr 留一行原因）。
 
-够不着的（不判，不等于通过）：别的机器上、云端的会话（本机登记里没有，长得像会话名的会被拒，改用 ListAgents 给的名字与 [ref]）；
+够不着的（不判，不等于通过）：带 [ref] 的停了的本机会话（[ref] 解析不到时 SendMessage 自己会报错）；
   不带编号、也不是默认名的会话名；agent 用什么办法找到的那个会话（按会话记录的日期捞的、记错的）它不分，只看发不发得到。
 登记目录可由 SESSION_NUMBER_TITLE_REGISTRY_DIRECTORY 改（自证用），会话记录目录可由 MESSAGE_TARGET_PROJECTS_DIRECTORY 改。
 
@@ -54,6 +56,8 @@ BREAK_SWITCHES = {
 }
 
 REFERENCE_SUFFIX = re.compile(r"\s*\[[0-9A-Za-z]+\]\s*$")
+# 默认名 `<目录名>-<编号>` 里编号的形状：十六进制或十进制，至多 4 位（本机的默认名是两位十六进制）
+DEFAULT_NAME_NUMBER = re.compile(r"[0-9a-f]{1,4}")
 SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
@@ -117,13 +121,14 @@ def target_number(target: str, known_directories: set):
     if SESSION_ID.match(target):
         return True, None
     prefix, separator, suffix = target.rpartition("-")
-    if separator and suffix and prefix in known_directories:
+    if separator and suffix and prefix in known_directories and DEFAULT_NAME_NUMBER.fullmatch(suffix):
         return True, suffix
     return False, None
 
 
 def live_target(target: str, all_registrations: list, cwd) -> tuple:
     """(要不要拒绝, 对不上时登记里正在跑的会话名单)。"""
+    has_reference = REFERENCE_SUFFIX.search(target) is not None
     target = REFERENCE_SUFFIX.sub("", target).strip()
     looks_like_session, number = target_number(target, directory_names(all_registrations, cwd))
     if not looks_like_session:
@@ -138,6 +143,8 @@ def live_target(target: str, all_registrations: list, cwd) -> tuple:
         live_number = SESSION_NUMBER_TITLE.number_in_registration(registration) or SESSION_NUMBER_TITLE.split_title(name)[0]
         if number is not None and live_number == number and break_switch() != "number-ignored":
             return False, []
+    if has_reference:
+        return False, []
     return True, sorted(str(registration.get("name") or registration.get("sessionId")) for registration in live)
 
 
@@ -183,6 +190,8 @@ SELFTEST_CASES = (
     ("登记里没有的默认名拒绝", "demo-9a", True),
     ("登记里没有的会话 ID 拒绝", "88888888-2222-3333-4444-555555555555", True),
     ("子 agent 名不判", "researcher", False),
+    ("目录名末段接子 agent 名不判", "demo-reviewer", False),
+    ("带 [ref] 而本机对不上的放行（别的机器上的会话）", "(7c) 另一台机器上的任务 [4fcd5f]", False),
     ("main 不判", "main", False),
 )
 

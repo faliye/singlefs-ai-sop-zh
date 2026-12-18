@@ -14,6 +14,8 @@
   - 块注释与 docstring 中间的空行也不算。
   - 字符串、原始字符串、字符字面量、python 的普通多行字符串、shell 的 heredoc 体里的 `//`、`#` 不是注释，那几行照代码算。
   - python 解析不了的（语法错），按整行 `#` 起头的算注释，统计里逐个列出。
+  - 换行认 `\n`、`\r\n`；整份没有 `\n` 的，`\r` 当换行（老式 Mac 换行）。钩子先把写之前的全文换成 `\n` 换行再套 Edit 的替换，
+    Edit 的 old_string 与 new_string 按 `\n` 换行写。
 
 用法：
     code-length.py --check [仓库根]   # 扫全仓的代码文件（扫哪些目录见 source-files.py），超了的逐个报「文件  行数」；不给仓库根就判当前目录所在的 git 仓
@@ -22,12 +24,13 @@
     code-length.py --selftest         # 自证：内嵌的数行样本与钩子样本逐个判；再逐个打开弄坏开关另起子进程跑自证，每一个都必须红在开关表点名的样本上
 
 钩子的项目根取 CLAUDE_PROJECT_DIR，没有就取输入里的 cwd；项目外的文件、门禁不扫的目录里的文件不判。
-够不着的写法（不判，不等于通过）：Bash 里写文件（sed -i、重定向、cp）钩子看不见，由门禁阶段兜底；shell 里多行字符串中间以 `#` 起头的行会被当成注释。
+够不着的写法（不判，不等于通过）：Bash 里写文件（sed -i、重定向、cp）钩子看不见，由门禁阶段兜底；shell 里多行字符串中间以 `#` 起头的行会被当成注释；
+  读不出的文件与坏软链接（逐个照「只跑了一部分」报给 gate.sh）。
 
-CODE_LENGTH_BREAK=<开关名> 打开一个弄坏开关（自证专用，门禁里不许设），开关表见 BREAK_SWITCHES。
+CODE_LENGTH_BREAK=<开关名> 打开一个弄坏开关（自证专用），开关表见 BREAK_SWITCHES；值不在表里、或 --check、--hook 时设着，都拒绝退 2。
 
 退出码：
-  --check：0 通过；1 有超了的；2 参数问题；77 一个代码文件都没扫到，本轮无对象可判。
+  --check：0 通过；1 有超了的；2 参数问题（仓库根不在、弄坏开关设错）；77 一个代码文件都没扫到，本轮无对象可判。
   --hook：0 放行；2 拒绝（Claude Code 不执行这一次写，把 stderr 交给 agent）；1 判不了（照常执行，stderr 留一行原因）。
   --selftest：0 通过；1 判错。
 """
@@ -50,6 +53,7 @@ from preflight import load_package_module, preflight  # noqa: E402
 SOURCE_FILES = load_package_module("source_files", "source-files.py")
 BREAK_SWITCH_SELFTEST = load_package_module("break_switch_selftest", "break-switch-selftest.py")
 RUST_LEXER = load_package_module("rust_lexer", "rust-lexer.py")
+SHELL_HEREDOC = load_package_module("shell_heredoc", "shell-heredoc.py")
 
 MAXIMUM_CODE_LINES = 2000
 C_STYLE_COMMENT_SUFFIXES = (".rs", ".wgsl")
@@ -79,7 +83,6 @@ BREAK_SWITCHES = {
     "root-files-skipped": "整仓扫收仓根那一层的脚本",
 }
 
-SHELL_HEREDOC_START = re.compile(r"(?<!<)<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 PYTHON_TOKENS_WITHOUT_CODE = {tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENCODING,
                               tokenize.ENDMARKER, tokenize.COMMENT}
 
@@ -92,6 +95,16 @@ SPLIT_REMEDY = (
 
 def break_switch() -> str:
     return os.environ.get(BREAK_ENVIRONMENT_VARIABLE, "")
+
+
+def break_switch_refusal(running_selftest: bool) -> int:
+    return BREAK_SWITCH_SELFTEST.refuse_misused_break_switch(BREAK_ENVIRONMENT_VARIABLE, BREAK_SWITCHES, running_selftest, sys.stderr)
+
+
+def with_newline_line_endings(text: str) -> str:
+    """\r\n 换成 \n；整份没有 \n 的，\r 当换行。"""
+    text = text.replace("\r\n", "\n")
+    return text.replace("\r", "\n") if "\n" not in text else text
 
 
 @dataclasses.dataclass
@@ -208,7 +221,7 @@ def shell_line_kinds(text: str) -> LineKinds:
             line_kinds.lines_with_comment.add(line_number)
             continue
         line_kinds.lines_with_code.add(line_number)
-        for heredoc_start in SHELL_HEREDOC_START.finditer(line_text):
+        for heredoc_start in SHELL_HEREDOC.heredoc_operators(line_text):
             pending_heredocs.append((heredoc_start.group(3), heredoc_start.group(1) == "-"))
     return line_kinds
 
@@ -216,6 +229,7 @@ def shell_line_kinds(text: str) -> LineKinds:
 def code_line_count(file_name: str, text: str):
     """→ (不算注释的行数, 是不是按整行 # 的退路数的)。空行算；只有注释的行不算。"""
     used_fallback = False
+    text = with_newline_line_endings(text)
     if file_name.endswith(C_STYLE_COMMENT_SUFFIXES):
         line_kinds = c_style_line_kinds(text)
     elif file_name.endswith(PYTHON_SUFFIX):
@@ -236,12 +250,19 @@ def read_text(path: pathlib.Path) -> str:
 
 def run_check(repository_root: pathlib.Path) -> int:
     source_walk = SOURCE_FILES.walk_source_files(repository_root, CODE_SUFFIXES, root_files=break_switch() != "root-files-skipped")
-    if break_switch():
-        print(f"  ! {BREAK_ENVIRONMENT_VARIABLE}={break_switch()}：弄坏开关打开着（自证专用，门禁里不许设）")
     counts_by_suffix = {suffix: 0 for suffix in CODE_SUFFIXES}
     over_limit_files, fallback_files, longest_file = [], [], ("", 0)
+    unread_files = list(source_walk.unreadable_paths)
+    for relative_path in source_walk.unreadable_paths:
+        SOURCE_FILES.report_not_run(f"代码文件长度：{relative_path} 不是普通文件（坏软链接这类），没数；换成普通文件或删掉再跑")
     for relative_path in source_walk.relative_paths:
-        line_count, used_fallback = code_line_count(relative_path, read_text(repository_root / relative_path))
+        try:
+            file_text = read_text(repository_root / relative_path)
+        except OSError as read_error:
+            unread_files.append(relative_path)
+            SOURCE_FILES.report_not_run(f"代码文件长度：{relative_path} 读不出（{read_error.strerror}），没数；修好权限再跑")
+            continue
+        line_count, used_fallback = code_line_count(relative_path, file_text)
         counts_by_suffix[next(suffix for suffix in CODE_SUFFIXES if relative_path.endswith(suffix))] += 1
         if used_fallback:
             fallback_files.append(relative_path)
@@ -249,13 +270,14 @@ def run_check(repository_root: pathlib.Path) -> int:
             longest_file = (relative_path, line_count)
         if line_count > MAXIMUM_CODE_LINES:
             over_limit_files.append((relative_path, line_count))
-    scanned_count = len(source_walk.relative_paths)
+    scanned_count = sum(counts_by_suffix.values())
     suffix_text = "、".join(f"{suffix} {file_count} 个" for suffix, file_count in counts_by_suffix.items())
     frozen_text = "、".join(f"{directory} 里 {skipped_file_count} 个（冻结证据）"
                             for directory, skipped_file_count in source_walk.frozen_file_counts.items()) or "无"
     fallback_text = f"python 解析不了、按整行 # 数的 {len(fallback_files)} 个" + (
         "：" + "、".join(fallback_files) if fallback_files else "")
-    statistics = f"查了 {scanned_count} 个代码文件（{suffix_text}）；没扫：{frozen_text}；{fallback_text}"
+    unread_text = f"；读不出的 {len(unread_files)} 个：" + "、".join(unread_files) if unread_files else ""
+    statistics = f"查了 {scanned_count} 个代码文件（{suffix_text}）；没扫：{frozen_text}{unread_text}；{fallback_text}"
     if scanned_count == 0:
         print(f"  ! 扫的范围里没有代码文件，本轮无对象可判（{statistics}）")
         return EXIT_NOTHING_TO_JUDGE
@@ -322,7 +344,8 @@ def judge_hook_input(hook_input, fallback_project_root: str):
         return EXIT_PASSED, ""
     if not SOURCE_FILES.is_walked_relative_path(project_root, relative_path, CODE_SUFFIXES):
         return EXIT_PASSED, ""
-    text_before = read_text(target_path) if target_path.is_file() else ""
+    # Edit 的 old_string 按 \n 换行写：CRLF 的文件先换成 \n 换行再套替换，不然找不到原文、照放行
+    text_before = with_newline_line_endings(read_text(target_path)) if target_path.is_file() else ""
     text_after = text_after_writing(tool_name, tool_input, text_before)
     if text_after is None:
         return EXIT_PASSED, ""
@@ -372,6 +395,10 @@ COUNT_CASES = (
     ("python 解析不了时按整行 # 数", "broken.py", "def broken(:\n    # 注释\n    pass\n", 2),
     ("shell 的 # 注释不算", "run.sh", "#!/usr/bin/env bash\n# 说明\necho hi\n\n", 2),
     ("shell 的 heredoc 体里以 # 起头的行照代码算", "run.sh", "cat <<'EOF'\n# 标题\nEOF\n# 注释\n", 3),
+    ("shell 算术里的左移不开 heredoc", "run.sh", "mask=$(( 1 << WIDTH ))\n# 注释\necho hi\n", 2),
+    ("shell 的 <<< 不开 heredoc", "run.sh", "read -r first <<< EOF\n# 注释\necho hi\n", 2),
+    ("只有 \\r 换行的文件按行数", "old.py", "import os\r# 注释\rvalue = 1\r", 2),
+    ("CRLF 换行与 \\n 换行数得一样", "lib.rs", "// 说明\r\nfn main() {}\r\n\r\n", 2),
 )
 
 
@@ -394,6 +421,8 @@ HOOK_CASES = (
     ("MultiEdit 逐个套用之后超了被拒", lines_of("let value = 1;\n", 1999) + "fn main() {}\n", "src/lib.rs", "MultiEdit",
      {"edits": [{"old_string": "fn main() {}\n", "new_string": "fn main() {}\nfn other() {}\n"},
                 {"old_string": "fn other() {}\n", "new_string": "fn other() {}\nfn third() {}\n"}]}, EXIT_HOOK_BLOCKED),
+    ("CRLF 的文件再加长被拒", lines_of("value = 1\r\n", 2100), "src/crlf.py", "Edit",
+     {"old_string": "value = 1\nvalue = 1\n", "new_string": "value = 1\nvalue = 1\nvalue = 2\n"}, EXIT_HOOK_BLOCKED),
     ("替换的原文对不上不判", lines_of("value = 1\n", 2100), "src/long.py", "Edit",
      {"old_string": "不在文件里", "new_string": lines_of("value = 2\n", 50)}, EXIT_PASSED),
     ("不是代码文件不管", None, "docs/notes.md", "Write", {"content": lines_of("文字\n", 3000)}, EXIT_PASSED),
@@ -468,6 +497,8 @@ def selftest() -> int:
 
 
 def main(arguments: list) -> int:
+    if break_switch_refusal(arguments == ["--selftest"]):
+        return EXIT_USAGE
     if arguments == ["--selftest"]:
         return selftest()
     if arguments == ["--hook"]:
@@ -476,8 +507,9 @@ def main(arguments: list) -> int:
         print("  ✗ 用法：code-length.py --check [仓库根]、code-length.py --hook，或 code-length.py --selftest")
         print("     → 怎么办：门禁里跑 --check，钩子里跑 --hook，改了这份脚本先跑 --selftest。")
         return EXIT_USAGE
-    repository_root = pathlib.Path(arguments[1]) if len(arguments) == 2 else SOURCE_FILES.default_root()
-    return run_check(repository_root.resolve())
+    repository_root = SOURCE_FILES.checked_repository_root(
+        pathlib.Path(arguments[1]) if len(arguments) == 2 else SOURCE_FILES.default_root())
+    return EXIT_USAGE if repository_root is None else run_check(repository_root)
 
 
 if __name__ == "__main__":

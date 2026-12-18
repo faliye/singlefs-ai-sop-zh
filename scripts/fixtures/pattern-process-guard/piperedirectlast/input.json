@@ -1,0 +1,1 @@
+{"tool_name": "Bash", "tool_input": {"command": "make | tail -5 2>&1 && echo ok"}}

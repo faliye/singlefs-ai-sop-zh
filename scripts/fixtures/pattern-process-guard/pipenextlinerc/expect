@@ -1,0 +1,3 @@
+exit=2
+want=✗ 这条命令拿管道末段的退出码下判断
+want=第一处：make 2>&1 | tail -5 ⏎ echo

@@ -1,0 +1,2 @@
+exit=1
+want=kb/target/hidden.md:3  kb 正文不许用位置指代

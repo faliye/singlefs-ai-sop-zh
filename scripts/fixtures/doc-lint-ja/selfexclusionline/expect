@@ -1,0 +1,3 @@
+exit=1
+want=kb/decisions.md:3  kb 正文不许用自指称呼
+want=> 本項は本プロジェクトの境界だけを扱う。

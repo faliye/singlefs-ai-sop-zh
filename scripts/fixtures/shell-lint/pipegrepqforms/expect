@@ -1,0 +1,8 @@
+exit=1
+want=evil.sh:4
+want=evil.sh:5
+want=evil.sh:6
+want=evil.sh:8
+want=evil.sh:10
+want=evil.sh:11
+want=命中会被读成没命中

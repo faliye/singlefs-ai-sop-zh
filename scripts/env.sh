@@ -3,7 +3,8 @@
 # run-condition: none 它自己就是查环境的：缺什么照报，不因为缺东西就不查
 # 环境自检。缺什么直接报什么，不猜、不降级、不静默跳过。
 
-# lib.sh 一载入就要 GNU awk：先只载入 preflight.sh 判条件（缺 python3 由它报出来），再用纯 bash 查 awk，缺了报出来再退，不让 lib.sh 先停
+# lib.sh 一载入就要 GNU awk：先只载入 preflight.sh 判条件，再用纯 bash 查 awk，缺了报出来再退，不让 lib.sh 先停。
+# 文件头只有 always 与 none，缺 python3 时 preflight 照放行：python3 与别的项一样记成缺失，别的项照查
 source "$(dirname "${BASH_SOURCE[0]}")/preflight.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
 awk_version_line="$(awk --version 2>/dev/null || true)"
@@ -64,7 +65,8 @@ if [[ "$(date -d '2026-01-02 - 1 day' +%F 2>/dev/null || true)" != 2026-01-01 ]]
   howto "装 GNU coreutils 的 date；不认 -d 时这两个检查会直接停下。"
   missing_count=$((missing_count+1))
 fi
-if ! printf '1.10\n1.9\n' | sort -V 2>/dev/null | head -1 | grep -qx 1.9; then
+older_of_two_versions="$(printf '1.10\n1.9\n' | sort -V 2>/dev/null | head -1 || true)"
+if [[ "$older_of_two_versions" != 1.9 ]]; then
   bad "sort 不支持 -V（版本号排序）：版本纪律与「副本与上游同版本」靠它比大小"
   howto "装 GNU coreutils 的 sort；不支持时两边比较落空，方向会报反。"
   missing_count=$((missing_count+1))

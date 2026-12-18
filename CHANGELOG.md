@@ -1,7 +1,97 @@
 # CHANGELOG
 
-规则与门禁的版本历史。`CLAUDE.md` 与 `rules/*.md` 不留历史节（design-doc-discipline），
+规则与门禁的版本历史。`CLAUDE.md` 与 `rules/*.md` 不留历史节（rules-discipline 第 5 条），
 历史一律记在这里；逐条改动细节见 `git log`，提交信息即变更说明。
+
+## 0.0.81 — 2026-12-18
+
+**又一次审查之后的修正：规则里没有检查判的 9 节挪到项目本地；一大批漏判与误判改掉；heredoc 的认法收成一份共用的库；钩子在判定脚本不在、状态目录写不进、没有 gawk 时不再拦死或不判。没有新加规则。**
+
+挪到项目本地的 9 节（本包只收有检查判的规则，`rules/sop-first.md`「边界」）：
+- `rules/sop-first.md`：删掉「推论」「好门禁的三个性质」两节，「边界」里删掉「出路本身要过得了别的闸」「单独立的每一道写明它拦的是哪几次已经发生的事」「每道门禁、每个钩子写退役判据」三条。
+- `rules/show-me-test.md`：删掉「判据是测试」「最终判据由项目定」两节。
+- `rules/kb-discipline.md`：删掉第 2 条「每条带出处与状态」、第 3 条「显式记录「不知道」」、第 4 条「矛盾比空白更糟」、第 6 条「能用表就别用段落」、第 7 条「不用管阅读顺序」；剩第 1、5、8 条，条号不重编。
+- 本包里指向这几节的 9 处跟着改掉。项目要照旧守这几节的，写进自己的 `.claude/rules/`。
+
+规则文字跟着脚本改的：
+- `rules/sop-first.md` 拒绝要带出路那张表：`bad` 与 `howto` 之间先走了 `exit`、`return`、`continue`、`break` 或到了行首的 `}` 不算；`die` 后面只接重定向或 `||` 的也算只带一句话；直接打印的 `✗` 的出路要是注释之外的 `→` 行。
+- `rules/command-safety.md`：S7 认 source 的库设的 `pipefail`，新加逐行豁免 `# shell-lint:pipe-early-exit-intended <理由>`（理由至少 8 个字）；S8 认字面的 `/proc`、`/sys`；手敲命令的管道一条写明换行之后读 `$?` 的也拦，引号与注释里写的 `pipefail` 不算。
+- `rules/rules-discipline.md`：劝阻句只管指向变更史的链接（路径里带 history 或「历史」）；项目这一组的射程加上 `.claude/rules-lint-files` 登记的文件，写法是一行 `<路径或通配>  # 理由`，理由至少 4 个字。
+- `rules/code-discipline.md`：项目侧配置写成三份，补上 `.claude/naming-sweep-exclude`（只记欠账，不改扫描范围）。
+- `rules/preflight-discipline.md`：`inputs-changed` 登记的路径下被 `.gitignore` 忽略的文件也算输入（字节码缓存与带 `CACHEDIR.TAG` 的目录除外）；文件头只有 `admission: always` 与 `run-condition: none` 的，没有 python3 也照跑。
+- `rules/communication-discipline.md`：借用说法的原文引用可以是冒号之后紧跟的围栏；`session-check-sources` 认 `fork`。
+- `rules/pushback-discipline.md`：警告记录目录下点开头的占位文件之外每一份都查，文件名的日期要在日历上有。
+- 规则里拿使用者项目的真编号举的例子，换成 `D12 示例决策`、`e12_example_measurement`。
+
+文档与模板：
+- `README.md`：手动装法改成拷进去时去掉 `.git` 与本包的 `CLAUDE.md`；写明钩子要在项目的 `.claude/settings.json` 里自己注册，落点表补上 `.claude/warnings/.keep`。
+- `templates/CLAUDE.project.md`：去掉一处位置指代（新装的中文项目第一次跑 doc-lint 就红在这里）；`records/` 一行写明要先登记 `.claude/root-entries`；shell-lint 的说明改指 S1 到 S10。
+- `GLOSSARY.md`：删掉 8 个本包规范与脚本里都不用的术语（变异清单、对照组、快档、慢档、全量、剪枝跑、钉回快档、确定性模型），「准入条件」改叫「准入」。
+- `skills/gate/SKILL.md`：本地阶段判别力、规则纪律（项目本地）两行照脚本现在判的写。
+
+共用的库：
+- 新文件 `scripts/shell-heredoc.py`：找 heredoc 的开头（不认 `<<<`，算术 `((…))` 里的 `<<` 不算）与收尾行。`duplicate-definitions.py`、`code-length.py`、`gate-overlap.py`、`handback-scratch.py`、`pattern-process.py` 改用它。
+- `source-files.py`：新加 `report_not_run`，duplicate-definitions、relay-timing-lint、code-name-lint、code-length 跳过的文件逐个报给 `gate.sh` 的「本次未跑」；仓根不在时报错退 2，坏软链接照没跑报，不再抛调用栈。
+- `break-switch-selftest.py`：新加 `refuse_misused_break_switch`，弄坏开关的值认不出、或在 `--check`、`--hook`、`proc.py` 正常子命令下设着，都退 2。
+- `session-transcript.py`：新加 `agent_transcript_path`，子 agent 里也找得到自己的记录。
+
+门禁核心：
+- `gate.sh --staged` 改用 `flock` 占位，两趟同时起不再在同一棵树上互相干扰。
+- `lib.sh` 的 `diff_base`：本地提交都已推上去时取 HEAD，不再退到 `HEAD~1`（新克隆的仓里上一版抬的版本不再替这一次的改动作保）；默认分支不叫 master、main 时认 `origin/HEAD` 指的那一支，都认不出时按当前分支算。
+- `gate.sh` 不再写死使用者项目的两个文件名，改读 `.claude/rules-lint-files`。
+- `bump.sh`：新号不比旧号大、各仓已是这个号、没声明语言的都拒绝。
+- `i18n-sync.sh`：`--update` 遇到译本仓共享路径下有没提交、又不是上一次同步写进去的文件时，那个仓不动；校验时比译本仓的 `I18N`；`--stamp` 给的是本仓语言或没声明的语言时拒绝。
+- `preflight.py`：`inputs-changed` 登记的路径下被忽略的文件算输入；`single-instance` 认得出合写选项起的另一个实例（`bash -eo pipefail`、`python3 -Wonce`）。
+- `stage-selftest.sh`：期望非 0 而没写 `want=` 或 `# expect-want:` 的用例判错；有样本目录却登记不出用例的阶段进「没有用例」；只配了期望退 0 的用例的阶段记「本次未跑」；认不出的选项退 2；bash 5.1 以下不用带进程号的 `wait -n`。
+- `check.sh`、`gate.sh`、`push-all.sh`：项目根给相对路径照常跑。`push-all.sh` 在本仓语言不在 `languages=` 里时一个都不推。`check.sh` 在 `tee` 没写成时判红。
+- `install.sh`：经软链接调用时也认得出是装到自己身上。
+- `manifest.sh`：文件名带空白时拒绝并给出路，清单先算进临时文件再写回。
+- `env.sh`：缺 python3 时别的项照查，把 python3 报成缺失。
+- `selftest.sh`：输入登记去掉 `../CLAUDE.md`，不带它的副本不再被准入拒掉。
+
+各道检查的漏判与误判：
+- `shell-lint.sh` 与 `gate-lint.sh`：扫到 0 个脚本退 77；不扫 `.git` 下的文件。
+- `shell-lint.sh`：S2、S3 认变量赋值前缀、`timeout`、`nohup` 这类包装、`\pkill`、带引号的命令名、`-f` 在别的带值选项之后；S4 认 git 与子命令之间带值的全局选项、写成变量的 git；S5 只认 `:?` 是守卫，续行并成一行再判；S6 认 `wait` 后面接 `;`、`&&`、`||`、重定向这些；S7 认 `|&`、`--quiet`、`--silent`、`-q` 在别的选项后面、跨行的管道、`shopt -so pipefail`，并跟着 source 往下找 `pipefail`；S10 认 `--bytes`、`--characters`，往外打的命令加上 `warn`、`ok`、`die`。
+- `gate-lint.sh`：`die` 后面只接重定向或 `||` 的判红；成功句认单引号与花括号里的 `ok`；只排本包自己那份 `lib.sh`，项目门禁目录里同名的照扫；`→` 窗口不认注释行；python f 串里的颜色占位认得出；`bad` 的窗口在 `howto` 之前遇到 `exit`、`return`、`continue`、`break` 或行首的 `}` 就到头。
+- `doc-lint.sh`：一份都没检查到退 77；围栏里的 `## 历史版本` 不再让后面的正文躲开扫描；认 `~~~` 围栏，围栏行不再判成删除线；自称的豁免词只挖掉那个词，不再放过整行；kb 的时间指代只认 `YYYY-MM-DD` 当日期；按 `CACHEDIR.TAG` 认编译目录，不再跳过任何叫 `target` 的目录；警告记录查后缀与日历；「进行」后面接标点、中、的、着、业时不判；「上一条」「下一条」「本文件」照规则判，日常用法排掉。
+- `lib.sh` 新加 `date_on_calendar`：changelog-lint、doc-lint 与警告记录的日期要在日历上有。
+- `rules-lint.sh`：数字区间不再当日期；历史指向认反引号里与裸写的路径；记录小节按标题整个比，标题末尾的括注先去掉；第 8 条在围栏里照判；论证小节的标题词后面要紧跟标点或空白。
+- `number-name-sync.sh`：比对前去掉内层括注与编号后面的空格（与 doc-lint 一致）；认 `.md` 里隔着空格的半角括注；没有 kb 时打出原因再退 77。
+- `history-ordinal-keys.py`：点名词在去掉编号之前找；认顶格列表项形态的条目；围栏里的不取键。
+- `link-targets.py`：认带标题、尖括号的链接与引用式链接；先解 `%20`；中文节号认到九十九；不是链接的「X.md 第 N 节」也判，找不到文件的逐条列出；文件名与节号之间夹着冒号或引号的不当指向；0 份文档退 77。
+- `doc-lint-fix-names.py`：先把每份文件都读一遍再动手；不是 UTF-8 的文件不写，保住原来的换行；隔着空格、强调标记或半角括号的简称算已经带了。
+- `code-name-lint.py`：后缀认大写；句末的 `.` 不算连着；围栏记住开头的符号与长度；HTML 注释跨行跟踪。diff 解析与 `gate-overlap.py` 一起修：前缀写死成 `a/`、`b/`，只在文件头里认 `+++`，解开路径的引号，`git` 出错时报判不了。
+- `gate-overlap.py` 的写入目标：带值的选项按命令分开列，认 `-t 目录` 与 `dd of=`（改 `.claude/root-entries` 不再能绕过确认）。
+- `duplicate-definitions.py`：singledispatch 的 `@f.register(int)` 不算同名定义；花括号另起一行、函数体是子 shell 的定义也认。
+- `code-length.py`：CRLF 与只有 `\r` 的换行照行数算，钩子对 CRLF 文件也拦。
+- `comment-only-change.py`：块文档注释里带 ` * ` 前缀的、`~~~` 围栏里的 doctest 照代码算；SAFETY 注释不分大小写、在注释的每一行上找；`///` 改成 `//!` 算改了代码；CRLF 文件照常比；基准认不出退 3。新加 `--test-markers`。
+- `show-me-test.sh`：测试标记改由 `comment-only-change.py --test-markers` 判，注释与字面量里的不算，`#[tokio::test(…)]`、`#[rstest]`、`#[cfg(all(test, …))]` 认得出。
+- `relay-timing-lint.py`：先整份读完再转打的（`.read()`、`.splitlines()`、`subprocess.run` 的结果、`wait_with_output`）不判；别名、`import time as 别名`、`time_ns`、不叫 `child` 的子进程句柄认得出。
+- `naming-lint.sh`：分行写的元组成员里的类型路径不当枚举成员；`a_1` 这类名字判红。
+- `root-entries.py`：只匹配目录的忽略模式、目录此刻不在时，登记项不判红；钩子记快照时清掉超过一天的旧快照。
+- `soft-links.py`：文件名不是 UTF-8 的软链接照样列出；不在 git 仓里时不报通过。
+- `proc.py`：给的是线程号时换成它所在的进程再判祖先。
+- `script-modes.sh`：射程给相对路径按当前目录解；仓根下的 `fixtures/` 不看。
+- `hooks-registered.sh` 与 `hook-registrations.py`：仓根进不去就报错；命令里只提到钩子的文件名、跑的是别处的同名文件，都不算注册；钩子目录里带 `-` 或写了 `# hook-events:` 的 `.py` 也当钩子判。
+
+钩子：
+- 判定脚本不在时，钩子退 1 放行并写明原因，不再拦下每一次调用（`claude-hook-lib.sh` 的 `require_hook_judge_script`）。
+- 只转交给 python 的 8 个钩子不再要 gawk：`exec_hook_judge` 挪进 `claude-hook-lib.sh`，钩子外壳只 source `preflight.sh` 与它。
+- `courtesy-phrase.py`：状态目录写不进时放行，不在这一轮余下的调用上次次拦；子 agent 里调用之前的语言检查照跑；「理论上限」「类型推断」「验证码」「路径不存在时」这类技术说法不再当推测或断言；列表、引用、粗体记号后面的应答也认；出处路径要是 ASCII 且带字母；时长估计多认几种说法。
+- `package-family.py`：假名、西里尔字母这些也算外文；驼峰写的标识符先去掉再数。
+- `borrowed-convention.py`：「它报错」「它说明」「对方确认之前」「用户要有」这类平常说法不当转述；借用句自己以 `>` 起头不算带了引用；冒号后面紧跟围栏算带了原文；一句折成两行时接起来判。
+- `message-target.py`：只有编号形状的后缀才算默认会话名；带 `[ref]` 而本机对不上的放行。
+- `unanswered-message.py`：被钩子拒掉的 SendMessage 不算回过；同一会话先后发来一字不差的两条算两条。
+- `handback-scratch.py`：说明词要和路径在同一小句里，英文说明词按整词认；引号里带空格的路径认得出。
+- 终止的会话：子 agent 的消息、跨会话通知、本地命令的输出不再把它当成用户回来了；压缩摘要不算醒；halt 技能那次调用没执行成不算终止；子 agent 里调 halt 不动主会话的登记。
+- `session-number-title.py`：别的会话的消息与通知不拿来起会话标题。
+- `session-checks.py`：认 `fork`。
+- `root-entry-guard.sh`：文件头补 `PreToolUse:MultiEdit`。
+
+装了本包的项目要知道的：
+- 弄坏开关的环境变量在 `--check`、`--hook` 与 `proc.py` 正常子命令下设着就退 2；`code-length.py --hook` 因此会拦下每一次写，这个变量只在自证里设。
+- 项目里除 `.claude/rules/`、`CLAUDE.md`、agent 定义与 skill 正文之外还要规则纪律扫的文件，登记进 `.claude/rules-lint-files`。
+- 修了漏判之后，项目的门禁目录与文档可能新红：以前漏掉的不带参数的 `wait`、同一行有豁免词的自称、半角括注里写错的简称、超出节数的「第 N 节」。
 
 ## 0.0.80 — 2026-12-16
 

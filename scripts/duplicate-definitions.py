@@ -11,18 +11,20 @@
     duplicate-definitions.py --selftest         # 自证：内嵌红绿样本逐个判；再逐个打开弄坏开关另起子进程跑自证，每一个都必须判红、红在开关表点名的那个样本上
 
 判据（Python，用 ast 解析）：模块、类体、函数体各自直接的那一层语句里（if / try / with 的分支不算同一层），
-  两个 def / async def / class 用了同一个名字 ⇒ 红。放行：带 `@<名>.setter`、`@<名>.getter`、`@<名>.deleter`、`@<名>.register`、
+  两个 def / async def / class 用了同一个名字 ⇒ 红。放行：带 `@<名>.setter`、`@<名>.getter`、`@<名>.deleter`、`@<名>.register`（带不带参数都算）、
   `@overload`（含 `@typing.overload`）的那一个。
-判据（shell）：同一个文件里，顶格写的函数定义（`名字() {`、`function 名字 {`、`function 名字() {`）同一个名字出现两次 ⇒ 红。
+判据（shell）：同一个文件里，顶格写的函数定义同一个名字出现两次 ⇒ 红。认的定义：`名字()` 或 `function 名字`（可再带 `()`）
+  后面接 `{`、接子 shell 的 `(`，或者这一行到此为止（花括号另起一行）。
   heredoc 体不算代码；缩进着的定义（写在 if 分支或别的函数里的）不判。
 豁免：后一个定义那一行或上一行写 `# duplicate-definitions:allow <理由>`，理由至少 8 个字；理由不够判红。
 
 够不着的写法（不判，不等于通过）：赋值盖掉函数（`名字 = …` 在 def 之后）、import 进来的名字被 def 盖掉、
-  跨文件的同名（shell 里 source 进来的两份库各定义一次）、eval 或字符串拼出来的定义、python 解析不了的文件（逐个列进统计）。
+  跨文件的同名（shell 里 source 进来的两份库各定义一次）、eval 或字符串拼出来的定义、
+  python 解析不了的与读不出的文件（逐个列进统计，并照「只跑了一部分」报给 gate.sh）。
 
-DUPLICATE_DEFINITIONS_BREAK=<开关名> 打开一个弄坏开关（自证专用，门禁里不许设），开关表见 BREAK_SWITCHES。
+DUPLICATE_DEFINITIONS_BREAK=<开关名> 打开一个弄坏开关（自证专用），开关表见 BREAK_SWITCHES；值不在表里、或 --check 时设着，都拒绝退 2。
 
-退出码：0 通过；1 有红（或自证失败）；2 参数问题；77 一个 .py / .sh 都没扫到，本轮无对象可判。
+退出码：0 通过；1 有红（或自证失败）；2 参数问题（仓库根不在、弄坏开关设错）；77 一个 .py / .sh 都没扫到，本轮无对象可判。
 """
 from __future__ import annotations
 
@@ -39,6 +41,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from preflight import load_package_module, preflight  # noqa: E402
 SOURCE_FILES = load_package_module("source_files", "source-files.py")
 BREAK_SWITCH_SELFTEST = load_package_module("break_switch_selftest", "break-switch-selftest.py")
+SHELL_HEREDOC = load_package_module("shell_heredoc", "shell-heredoc.py")
 
 SCANNED_SUFFIXES = (".py", ".sh")
 ALLOW_MARKER = "duplicate-definitions:allow"
@@ -54,10 +57,11 @@ BREAK_SWITCHES = {
     "heredoc-read-as-code": "heredoc 里的同名函数",
 }
 
+# 名字后面接 { 或子 shell 的 (，或者这一行到此为止（可带行尾注释）、函数体另起一行
 SHELL_FUNCTION_DEFINITION = re.compile(
-    r"^(?:function[ \t]+([A-Za-z_][A-Za-z0-9_:.-]*)[ \t]*(?:\(\))?[ \t]*\{|([A-Za-z_][A-Za-z0-9_:.-]*)[ \t]*\(\)[ \t]*\{)"
+    r"^(?:function[ \t]+([A-Za-z_][A-Za-z0-9_:.-]*)[ \t]*(?:\(\))?|([A-Za-z_][A-Za-z0-9_:.-]*)[ \t]*\(\))"
+    r"[ \t]*(?:[{(]|(?:#.*)?$)"
 )
-SHELL_HEREDOC_START = re.compile(r"(?<!<)<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 
 DUPLICATE_REMEDY = (
     "后一个定义会静默盖掉前一个：调到的是哪一个取决于调用发生在第几行之后，前一个的调用方拿到的是后一个的签名与行为。"
@@ -80,6 +84,10 @@ def break_switch() -> str:
     return os.environ.get(BREAK_ENVIRONMENT_VARIABLE, "")
 
 
+def break_switch_refusal(running_selftest: bool) -> int:
+    return BREAK_SWITCH_SELFTEST.refuse_misused_break_switch(BREAK_ENVIRONMENT_VARIABLE, BREAK_SWITCHES, running_selftest)
+
+
 def allow_reason_near(raw_lines: list, line_number: int) -> Optional[str]:
     for candidate_line_number in (line_number, line_number - 1):
         if 1 <= candidate_line_number <= len(raw_lines):
@@ -93,9 +101,11 @@ def allow_reason_near(raw_lines: list, line_number: int) -> Optional[str]:
 def is_exempt_decorated(definition: ast.AST) -> bool:
     if isinstance(definition, ast.ClassDef):
         return False
-    for decorator in definition.decorator_list:
+    for written_decorator in definition.decorator_list:
         if break_switch() == "every-decorator-exempt":
             return True
+        # 带参数的装饰器（@render.register(int)）是一次调用，被调的那一个才是 @render.register
+        decorator = written_decorator.func if isinstance(written_decorator, ast.Call) else written_decorator
         if isinstance(decorator, ast.Attribute) and decorator.attr in EXEMPT_DECORATOR_ATTRIBUTES:
             return True
         if isinstance(decorator, ast.Name) and decorator.id == OVERLOAD_DECORATOR_NAME:
@@ -147,8 +157,9 @@ def analyze_shell(relative_path: str, source: str) -> tuple:
                 heredoc_terminator = None
             continue
         if not line_text.lstrip().startswith("#") and break_switch() != "heredoc-read-as-code":
-            heredoc_match = SHELL_HEREDOC_START.search(line_text)
-            if heredoc_match:
+            heredoc_matches = SHELL_HEREDOC.heredoc_operators(line_text)
+            if heredoc_matches:
+                heredoc_match = heredoc_matches[0]
                 heredoc_terminator = heredoc_match.group(3)
                 heredoc_strips_tabs = heredoc_match.group(1) == "-"
         definition_match = SHELL_FUNCTION_DEFINITION.match(line_text)
@@ -172,6 +183,7 @@ class ScanResult:
     frozen_file_counts: dict
     unparsable_files: list
     duplicates: list
+    unreadable_paths: list = dataclasses.field(default_factory=list)
 
 
 def analyze_file(relative_path: str, source: str) -> tuple:
@@ -184,7 +196,7 @@ def analyze_file(relative_path: str, source: str) -> tuple:
 
 def scan(repository_root: pathlib.Path) -> ScanResult:
     source_walk = SOURCE_FILES.walk_source_files(repository_root, SCANNED_SUFFIXES)
-    scan_result = ScanResult(0, 0, 0, source_walk.frozen_file_counts, [], [])
+    scan_result = ScanResult(0, 0, 0, source_walk.frozen_file_counts, [], [], source_walk.unreadable_paths)
     for relative_path in source_walk.relative_paths:
         try:
             source = (repository_root / relative_path).read_text(encoding="utf-8")
@@ -206,6 +218,8 @@ def statistics_text(scan_result: ScanResult, exempted_count: int) -> str:
                             for directory, skipped_file_count in scan_result.frozen_file_counts.items())
     unparsable_text = f"解析不了的 {len(scan_result.unparsable_files)} 个" + (
         "（" + "、".join(scan_result.unparsable_files) + "）" if scan_result.unparsable_files else "")
+    if scan_result.unreadable_paths:
+        unparsable_text += f"、不是普通文件的 {len(scan_result.unreadable_paths)} 个（" + "、".join(scan_result.unreadable_paths) + "）"
     return (f"扫了 python {scan_result.python_file_count} 个、shell {scan_result.shell_file_count} 个文件，"
             f"{scan_result.definition_count} 个定义，豁免 {exempted_count} 处；"
             f"没扫：{'、'.join(part for part in (frozen_text, unparsable_text) if part)}")
@@ -213,8 +227,10 @@ def statistics_text(scan_result: ScanResult, exempted_count: int) -> str:
 
 def run(repository_root: pathlib.Path) -> int:
     scan_result = scan(repository_root)
-    if break_switch():
-        print(f"  ! {BREAK_ENVIRONMENT_VARIABLE}={break_switch()}：弄坏开关打开着（自证专用，门禁里不许设）")
+    for relative_path in scan_result.unparsable_files:
+        SOURCE_FILES.report_not_run(f"同名定义：{relative_path} 解析不了（语法错或不是 UTF-8），里面的定义没判；修好它再跑")
+    for relative_path in scan_result.unreadable_paths:
+        SOURCE_FILES.report_not_run(f"同名定义：{relative_path} 不是普通文件（坏软链接这类），没读；换成普通文件或删掉再跑")
     exempted = [duplicate for duplicate in scan_result.duplicates
                 if duplicate.allow_reason is not None and len(duplicate.allow_reason) >= MINIMUM_ALLOW_REASON_CHARACTERS]
     short_reasons = [duplicate for duplicate in scan_result.duplicates
@@ -269,12 +285,23 @@ SELFTEST_CASES = (
      "def hook():\n    return 1\n\n\ndef hook():  # duplicate-definitions:allow 替身\n    return 2\n", 1),
     ("shell 顶格的同名函数", "duplicate.sh",
      "#!/usr/bin/env bash\nreport() {\n  echo first\n}\n\nfunction report {\n  echo second\n}\nreport\n", 1),
+    ("singledispatch 带参数的 register 放行", "dispatch.py",
+     "from functools import singledispatch\n\n@singledispatch\ndef render(value):\n    return str(value)\n\n"
+     "@render.register(int)\ndef _(value):\n    return 'i'\n\n@render.register(str)\ndef _(value):\n    return 's'\n", 0),
+    ("算术左移之后的同名函数照判", "shift.sh",
+     "mask=$(( 1 << WIDTH ))\nreport() {\n  echo a\n}\nreport() {\n  echo b\n}\n", 1),
     ("heredoc 里的同名函数", "heredoc.sh",
      "#!/usr/bin/env bash\nbuild() {\n  echo real\n}\ncat > stub.sh <<'EOF'\nbuild() {\n  echo stub\n}\nEOF\nbuild\n", 0),
     ("shell 缩进着的分支定义放行", "branches.sh",
      "#!/usr/bin/env bash\nif [[ -n \"${FAST:-}\" ]]; then\n  run() { echo fast; }\nelse\n  run() { echo slow; }\nfi\nrun\n", 0),
     ("shell 不同名的函数放行", "distinct.sh",
      "#!/usr/bin/env bash\nscan() { :; }\nscan_one() { :; }\n", 0),
+    ("shell 花括号另起一行的同名函数", "next_line.sh",
+     "report()\n{\n  echo a\n}\nfunction report\n{\n  echo b\n}\n", 1),
+    ("shell 函数体是子 shell 的同名函数", "subshell.sh",
+     "report() (\n  echo a\n)\nreport() (\n  echo b\n)\n", 1),
+    ("shell 里调用带括号的命令不算定义", "calls.sh",
+     "report() {\n  echo a\n}\nresult=$(report)\n(report)\n", 0),
 )
 
 
@@ -306,14 +333,12 @@ def selftest() -> int:
 
 
 def main(arguments: list) -> int:
+    if break_switch_refusal(arguments == ["--selftest"]):
+        return 2
     if arguments == ["--selftest"]:
         return selftest()
-    if not arguments or arguments[0] != "--check" or len(arguments) > 2:
-        print("  ✗ 用法：duplicate-definitions.py --check [仓库根]，或 duplicate-definitions.py --selftest")
-        print("     → 怎么办：门禁里跑 --check，改了这份脚本先跑 --selftest。")
-        return 2
-    repository_root = pathlib.Path(arguments[1]) if len(arguments) == 2 else SOURCE_FILES.default_root()
-    return run(repository_root.resolve())
+    repository_root = SOURCE_FILES.repository_root_for_check(arguments, "duplicate-definitions.py")
+    return 2 if repository_root is None else run(repository_root)
 
 
 if __name__ == "__main__":

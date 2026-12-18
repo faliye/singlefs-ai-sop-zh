@@ -54,14 +54,38 @@ BREAK_SWITCHES = {
 NUMBER_IDENTIFIER_PATTERN = r"[A-Z]+-?[0-9]+(?:[.][0-9]+)*"
 NUMBER_IDENTIFIER = re.compile(NUMBER_IDENTIFIER_PATTERN)
 # 认哪些算引用，与 doc-lint.sh 编号引用那一段的边界判法一致（前面不是字母、数字、`.`、`_`、`-`，后面不是字母、数字、`_`、`.数字`）；
-# 后面紧跟（或 ( 的是已经带了简称，不算缺简称的引用
-REFERENCE_WITHOUT_SHORT_NAME = re.compile(r"(?<![A-Za-z0-9_.\-])(" + NUMBER_IDENTIFIER_PATTERN + r")(?![A-Za-z0-9_（(]|\.[0-9])")
+# 后面（隔着强调标记与空格也算，同 doc-lint）跟着（或 ( 的是已经带了简称，不算缺简称的引用：「D1 （简称）」再补就成了两份简称
+SHORT_NAME_OPENING = r"[*`]* *[（(]"
+REFERENCE_WITHOUT_SHORT_NAME = re.compile(r"(?<![A-Za-z0-9_.\-])(" + NUMBER_IDENTIFIER_PATTERN + r")(?![A-Za-z0-9_]|\.[0-9]|" + SHORT_NAME_OPENING + ")")
 # doc-lint 判它缺简称、但补进去多半会改坏的：前面是 /，或后面紧跟 - 、. （路径、文件名的一段）。不补，逐处列出来手改
 MANUAL_REFERENCE_PREVIOUS = "/"
 MANUAL_REFERENCE_FOLLOWING = ("-", ".")
 REGISTRY_MARK = re.compile(r"<!--\s*doc-lint:registry(?:\s+name-col=(\d+))?\s*-->")
 HEADING_REGISTRY = re.compile(r"^#+\s*(" + NUMBER_IDENTIFIER_PATTERN + r")[ \t](.*?)(?:——|—)")
-CODE_FENCE = re.compile(r"^[ \t]*```")
+# 围栏认 ``` 与 ~~~ 两种，与 doc-lint.sh 的 fence_toggled 同：收尾要用开头那一种，另一种符号的行是围栏里的内容
+CODE_FENCE = re.compile(r"^[ \t]*(```|~~~)")
+
+
+class FenceState:
+    """逐行喂 toggled(行)：这一行开或收了一个围栏返回 True；inside 是喂完这一行之后在不在围栏里。"""
+    def __init__(self):
+        self.marker = None
+
+    @property
+    def inside(self):
+        return self.marker is not None
+
+    def toggled(self, line):
+        fence_match = CODE_FENCE.match(line)
+        if not fence_match:
+            return False
+        if self.marker is None:
+            self.marker = fence_match.group(1)
+            return True
+        if fence_match.group(1) == self.marker:
+            self.marker = None
+            return True
+        return False
 NOT_NUMBERS_DECLARATION = re.compile(r"<!--\s*doc-lint:not-numbers([^>]*)-->")
 # 一行表格按 "|" 切开之后，首列（编号那一列）落在这个下标：行首的 "|" 前面切出一个空串
 NUMBER_COLUMN_INDEX = 1
@@ -76,13 +100,10 @@ def registry_of(registry_files):
             lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
         except OSError:
             continue
-        in_fence = in_table = False
+        fence, in_table = FenceState(), False
         name_column = 2
         for line_number, line in enumerate(lines, 1):
-            if CODE_FENCE.match(line):
-                in_fence = not in_fence
-                continue
-            if in_fence:
+            if fence.toggled(line) or fence.inside:
                 continue
             registry_mark = REGISTRY_MARK.search(line)
             if registry_mark:
@@ -119,12 +140,9 @@ def declared_not_numbers(registry_files):
             lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
         except OSError:
             continue
-        in_fence = False
+        fence = FenceState()
         for line in lines:
-            if CODE_FENCE.match(line):
-                in_fence = not in_fence
-                continue
-            if in_fence:
+            if fence.toggled(line) or fence.inside:
                 continue
             for match in NOT_NUMBERS_DECLARATION.finditer(line):
                 declared.update(match.group(1).split())
@@ -134,12 +152,9 @@ def declared_not_numbers(registry_files):
 def locally_defined(text):
     """→ {编号} 这一页自己像在定义的：围栏与登记表之外，表格行首列就是它，或行首写成「N1：」「**N1**:」「N1 =」。"""
     locally_defined_identifiers = set()
-    in_fence = in_registry = False
+    fence, in_registry = FenceState(), False
     for line in text.split("\n"):
-        if CODE_FENCE.match(line):
-            in_fence = not in_fence
-            continue
-        if in_fence:
+        if fence.toggled(line) or fence.inside:
             continue
         if REGISTRY_MARK.search(line):
             in_registry = True
@@ -158,16 +173,16 @@ def locally_defined(text):
 
 
 def short_name_spans(line):
-    """→ [(起, 止)] 这一行里紧跟在编号后面的「（简称）」括注，按全角括号配对；没闭合的算到行尾。
+    """→ [(起, 止)] 这一行里跟在编号后面的「（简称）」括注（隔着强调标记与空格也算，半角括号也算），全角、半角括号一起配对；没闭合的算到行尾。
     括注里的编号是那条简称的一部分，补了就与登记位对不上（doc-lint 判「名字不符」）。"""
     spans = []
-    for match in re.finditer("(" + NUMBER_IDENTIFIER_PATTERN + r")（", line):
+    for match in re.finditer("(" + NUMBER_IDENTIFIER_PATTERN + ")" + SHORT_NAME_OPENING, line):
         start = match.end() - 1
         bracket_depth, end = 0, len(line)
         for character_index in range(start, len(line)):
-            if line[character_index] == "（":
+            if line[character_index] in "（(":
                 bracket_depth += 1
-            elif line[character_index] == "）":
+            elif line[character_index] in "）)":
                 bracket_depth -= 1
                 if bracket_depth == 0:
                     end = character_index + 1
@@ -192,13 +207,12 @@ def fixed_text(path, text, short_name_by_identifier, duplicated_registration_cou
     （`replay.sh E1`（简称）——doc-lint 认这一形态）；夹在中间的 doc-lint 不判，这里不动也不列。"""
     output_lines, fixed_count, unfixable_identifiers, manual_references = [], 0, [], []
     locally_defined_identifiers = locally_defined(text) if ENABLED_BREAK_SWITCH != "ignore-local" else set()
-    in_fence = False
+    fence = FenceState()
     for line_number, line in enumerate(text.split("\n"), 1):
-        if CODE_FENCE.match(line):
-            in_fence = not in_fence
+        if fence.toggled(line):
             output_lines.append(line)
             continue
-        if in_fence or ((os.path.abspath(path), line_number) in registry_line_positions and ENABLED_BREAK_SWITCH != "touch-registry"):
+        if fence.inside or ((os.path.abspath(path), line_number) in registry_line_positions and ENABLED_BREAK_SWITCH != "touch-registry"):
             output_lines.append(line)
             continue
         protected_spans = short_name_spans(line)
@@ -264,11 +278,22 @@ def run(paths, registry_roots, dry_run):
         print(f"  ✗ {'、'.join(registry_roots)} 下一处登记位都没找到\n  → 怎么办：--registry-root 给放决策、实验、欠账表的 kb 目录，或在 .claude/kb-directories 登记它们")
         return 2
     total_fixed, problems = 0, []
+    # 先把每一份都读出来再动手：后面哪一份读不了，前面的已经改写了一半就退不回去。
+    # 严格按 UTF-8 解、newline="" 保住原来的换行：带着替换字符写回去，原来的字节就没了；文本模式读写会把 CRLF 改成 LF。
+    text_by_path = {}
     for path in paths:
         if not os.path.isfile(path):
-            print(f"  ✗ 文件不在：{path}\n  → 怎么办：给存在的 Markdown 文件")
+            print(f"  ✗ 文件不在：{path}\n  → 怎么办：给存在的 Markdown 文件；这一次一份都没改")
             return 2
-        text = open(path, encoding="utf-8", errors="replace").read()
+        try:
+            with open(path, encoding="utf-8", newline="") as source_file:
+                text_by_path[path] = source_file.read()
+        except UnicodeDecodeError as problem:
+            print(f"  ✗ {path} 不是 UTF-8（第 {problem.start} 个字节起解不开），这一次一份都没改\n"
+                  f"  → 怎么办：先把它转成 UTF-8（iconv -f <原编码> -t UTF-8），再跑一次")
+            return 2
+    for path in paths:
+        text = text_by_path[path]
         short_name_by_identifier, duplicated_registration_counts, registry_line_positions, not_numbers = registry_by_language.get(
             PACKAGE_FAMILY.file_language(path), ({}, {}, set(), frozenset()))
         new_text, fixed_count, unfixable_identifiers, skipped_as_local, manual_references = fixed_text(path, text, short_name_by_identifier, duplicated_registration_counts, registry_line_positions, not_numbers)
@@ -282,7 +307,7 @@ def run(paths, registry_roots, dry_run):
             problems.append(f"{path}：{identifier} 这一页自己像在定义它（表格首列或行首「{identifier}：」），整页没补；"
                             f"是页内局部名就改个不与全局编号同形的名字，是全局编号就手补「{identifier}（{short_name_by_identifier.get(identifier, '简称')}）」")
         if fixed_count and not dry_run and new_text != text:
-            temporary_file = tempfile.NamedTemporaryFile("w", dir=os.path.dirname(path) or ".", delete=False, encoding="utf-8")
+            temporary_file = tempfile.NamedTemporaryFile("w", dir=os.path.dirname(path) or ".", delete=False, encoding="utf-8", newline="")
             temporary_file.write(new_text)
             temporary_file.close()
             shutil.copymode(path, temporary_file.name)
@@ -358,6 +383,11 @@ def selftest():
         checked_count += 1
         if boundary_fixed_text != boundary_text or boundary_fixed_count != 0 or boundary_manual != [(1, "D1"), (1, "D1"), (1, "D1")]:
             failures.append(("doc-lint 判缺简称、后面紧跟 - 或前面是 / 的 D1 不补、逐处列成要手改", "对", f"补 {boundary_fixed_count}、要手改 {boundary_manual}：\n{boundary_fixed_text}"))
+        spaced_text = "按 D1 （数据可移动性） 办，也按 D1 (数据可移动性) 办；~~~ 开头的围栏里不动：\n~~~\nD1 在围栏里\n```\nD1 还在围栏里\n~~~\n再按 D1 办。\n"
+        spaced_fixed_text, spaced_fixed_count, _, _, _ = fixed_text(os.path.join(kb_directory, "spaced.md"), spaced_text, short_name_by_identifier, duplicated_registration_counts, registry_line_positions)
+        checked_count += 1
+        if spaced_fixed_count != 1 or spaced_fixed_text != spaced_text.replace("再按 D1 办", "再按 D1（数据可移动性） 办"):
+            failures.append(("编号与括注之间隔着空格的已经带了简称、~~~ 围栏里的不动，只补最后一处", "对", f"补 {spaced_fixed_count}：\n{spaced_fixed_text}"))
         project_root = os.path.join(scratch_directory, "project")
         moved_kb_directory = os.path.join(project_root, "crates", "checker", "invariants")
         os.makedirs(moved_kb_directory)

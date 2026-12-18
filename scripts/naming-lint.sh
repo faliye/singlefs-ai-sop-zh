@@ -9,18 +9,21 @@
 #
 # 扫每个 .rs 里我们自己声明的名字：文件名、函数、参数、let / for / match / 闭包里的绑定、类型、字段、枚举成员、
 # 常量、模块、泛型参数、生命周期、标签、use-as 别名、宏与宏变量。判两条：
-#   N1 单字母：整个名字或拆开后的一段是单个字母（后面跟数字也算）。打头与中间的 a 后面还有别的段时是英语冠词
-#      （a_mount_that_stays_short、is_not_a_directory）不判；结尾的 a 与只有一段的 a 是代号照判（side_a）。
+#   N1 单字母：整个名字或拆开后的一段是单个字母（后面跟数字也算）。打头与中间的 a 后面还有带字母的段时是英语冠词
+#      （a_mount_that_stays_short、is_not_a_directory、on_a_4096_boundary）不判；结尾的 a、只有一段的 a、
+#      后面只剩数字的 a 是代号照判（side_a、a_1）。
 #   N2 缩写：拆开后有一段在 ABBR_TABLE 里而项目没登记。按下划线和大小写边界拆段（HTTPServer → http、server），
 #      去掉尾部数字再查（crc32 按 crc 查），复数也认。
 # 不判：外部定的名字（trait 实现里的方法名、关联类型与关联常量，extern 块，Cargo 定的 lib.rs、main.rs、mod.rs、build.rs；
 #   trait 实现的参数和函数体照查）；当一段出现的 Rust 关键字与基本类型（as_mut、to_u64），语言规范是它们的定义。
 #   语义（名字起得好不好、一个概念是不是全仓一个名字）与认不出的形态（跨行的 let 模式、宏展开出来的名字、
 #   写在一行里的 trait 实现、一行写完的 macro_rules）判不了，不等于通过，靠 review。
-# 项目侧两份配置，一行一条，`#` 后面写理由，理由不许省：
+# 项目侧三份配置，一行一条，`#` 后面写理由，理由不许省：
 #   .claude/abbreviations         登记过的领域缩写：<缩写>  # <全称与含义>
 #                                 项目自己的编号：<字母><数字>  # <登记在哪张表>（登记 e<数字> 之后 e12_x 合法）
 #   .claude/naming-lint-exclude   不扫的目录或单个 .rs：<相对路径>  # 为什么（回扫旧代码时按文件列，改完删行）
+#   .claude/naming-sweep-exclude  名字纪律铺开时还没回扫的路径（.rs 以外的脚本、文档也收）：<相对路径>  # 为什么暂不改
+#                                 只记欠账、不改扫描范围：校验写法与路径存在，逐条列出；要不扫一份 .rs 用 naming-lint-exclude
 # 行内豁免：那一行写 `// naming-lint:external <为什么这个名字不归我们定>`，理由同样不许省。
 #
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -162,7 +165,7 @@ if [[ -f "$ABBREVIATIONS_FILE" ]]; then
       letter="${BASH_REMATCH[1]}"
       if [[ -n "${NUMBERED[$letter]:-}" ]]; then
         bad ".claude/abbreviations:$abbreviation_line_number  重复登记：$token（第 ${NUMBERED[$letter]} 行已经登记过）"
-        howto "一种编号只许有一处定义，删掉其中一行（rules/kb-discipline.md：矛盾比空白更糟）。"
+        howto "一种编号只许有一处定义，删掉其中一行。"
         failure_count=$((failure_count+1)); continue
       fi
       NUMBERED[$letter]="$abbreviation_line_number"; continue
@@ -181,7 +184,7 @@ if [[ -f "$ABBREVIATIONS_FILE" ]]; then
     fi
     if [[ -n "${REGISTERED[$token]:-}" ]]; then
       bad ".claude/abbreviations:$abbreviation_line_number  重复登记：$token（第 ${REGISTERED[$token]} 行已经登记过）"
-      howto "一个缩写只许有一处定义，删掉其中一行（rules/kb-discipline.md：矛盾比空白更糟）。"
+      howto "一个缩写只许有一处定义，删掉其中一行。"
       failure_count=$((failure_count+1)); continue
     fi
     REGISTERED[$token]="$abbreviation_line_number"
@@ -388,7 +391,7 @@ FNR == 1 {
   relative_path = FILENAME
   if (index(relative_path, root_prefix) == 1) relative_path = substr(relative_path, length(root_prefix) + 1)
   block_comment_depth = 0; in_string_literal = 0; raw_string_hash_count = -1
-  block_stack_depth = 0; pending_block_kind = ""; impl_header_text = ""; bracket_depth = 0
+  block_stack_depth = 0; pending_block_kind = ""; impl_header_text = ""; bracket_depth = 0; enum_member_bracket_depth = 0
   in_function_signature = 0; signature_parameters_started = 0; signature_bracket_depth = 0; signature_angle_depth = 0; parameter_text = ""
   in_use_declaration = 0
   delete judged_names
@@ -411,7 +414,14 @@ FNR == 1 {
     if (block_context != "macro") judge_declarations_on_line(code_line, block_context)
     judge_macro_variables(code_line)
   }
+  # enum 体里分行写的元组成员（rustfmt 把长的 Read(io::Error) 折成三行）：圆括号、方括号没合上的那几行是成员的字段类型，不是成员
+  if (block_context == "enum") { enum_member_bracket_depth += bracket_balance(code_line); if (enum_member_bracket_depth < 0) enum_member_bracket_depth = 0 }
+  else enum_member_bracket_depth = 0
   track_block_stack(code_line)
+}
+function bracket_balance(text,    opened_text, closed_text) {
+  opened_text = text; closed_text = text
+  return gsub(/[([]/, "", opened_text) - gsub(/[])]/, "", closed_text)
 }
 
 END { printf "DECLARATION_TOTAL\t%d\n", total_declarations }
@@ -577,7 +587,7 @@ function judge_declarations_on_line(code_line, block_context,    remaining_code,
   if (code_line !~ /macro_rules!/) judge_match_arm_bindings(code_line)
 
   if (block_context == "struct" || block_context == "fields") { field_line = code_line; sub(/^[ \t]*(#\[[^]]*\][ \t]*)+/, "", field_line); same_line_fields(field_line) }
-  if (block_context == "enum") { field_line = code_line; sub(/^[ \t]*(#\[[^]]*\][ \t]*)+/, "", field_line); variant_item(field_line) }
+  if (block_context == "enum" && enum_member_bracket_depth == 0) { field_line = code_line; sub(/^[ \t]*(#\[[^]]*\][ \t]*)+/, "", field_line); variant_item(field_line) }
 }
 
 function judge_macro_variables(code_line,    remaining_code, name_match) {
@@ -773,13 +783,18 @@ function judge_name(name, name_kind,    core_name, judged_key, snake_case_name, 
     part_without_digits = part; sub(/[0-9]+$/, "", part_without_digits)
     singular_stem = (part_without_digits ~ /..s$/) ? substr(part_without_digits, 1, length(part_without_digits) - 1) : ""
     if ((part in REGISTERED_ABBREVIATION) || (part_without_digits in REGISTERED_ABBREVIATION) || (singular_stem != "" && (singular_stem in REGISTERED_ABBREVIATION))) continue
-    if (part == "a" && part_index < part_count) continue
+    if (part == "a" && word_part_follows(parts, part_index, part_count)) continue
     if (part ~ /^[a-z][0-9]+$/ && (substr(part, 1, 1) in NUMBERED_LETTER)) continue
     if (part ~ /^[a-z][0-9]*$/) { reason = reason (reason == "" ? "" : "；") "「" part "」是单字母" (part ~ /[0-9]/ ? "加数字" : ""); continue }
     if (part_without_digits in ABBREVIATION_FULL_FORM) { reason = reason (reason == "" ? "" : "；") "「" part "」是缩写，写全：" ABBREVIATION_FULL_FORM[part_without_digits]; continue }
     if (singular_stem != "" && (singular_stem in ABBREVIATION_FULL_FORM)) { reason = reason (reason == "" ? "" : "；") "「" part "」是缩写的复数，写全：" ABBREVIATION_FULL_FORM[singular_stem]; continue }
   }
   if (reason != "") print_violation(name_kind, name, reason)
+}
+# 冠词 a 后面要还有一段带字母的词（on_a_4096_boundary 里的 boundary）；后面只剩数字的 a 是代号（a_1、a_2）
+function word_part_follows(parts, part_index, part_count,    later_index) {
+  for (later_index = part_index + 1; later_index <= part_count; later_index++) if (parts[later_index] ~ /[a-z]/) return 1
+  return 0
 }
 function print_violation(name_kind, name, reason) { printf "VIOLATION\t%s\t%d\t%s\t%s\t%s\n", relative_path, FNR, name_kind, name, reason }
 AWK

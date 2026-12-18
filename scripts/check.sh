@@ -14,6 +14,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
 
 ROOT="${1:-$(project_root)}"
+[[ -d "$ROOT" ]] || die "找不到项目根：$ROOT" \
+  "给项目根的路径（绝对路径，或相对当前目录），或者在项目里不带参数跑。"
+# 先取成绝对路径：下面 cd 进去之后还要拿它拼 .claude/ 下的登记文件，相对路径到那时就指歪了
+ROOT="$(cd "$ROOT" && pwd)"
 cd "$ROOT"
 
 command -v cargo >/dev/null 2>&1 || die "cargo 缺失" \
@@ -94,7 +98,11 @@ trap 'rm -f "${test_output:?}"' EXIT
 if cargo test --all 2>&1 | tee "$test_output"; then
   cargo_test_exit_code=0
 else
-  cargo_test_exit_code="${PIPESTATUS[0]}"
+  test_pipe_exit_codes=("${PIPESTATUS[@]}")   # 一次取全：下一条命令就会把 PIPESTATUS 换掉
+  cargo_test_exit_code="${test_pipe_exit_codes[0]}"
+  # cargo 退 0 而 tee 没写成：留下的输出不全，下面数出来的测试条数不可信
+  [[ "$cargo_test_exit_code" -ne 0 || "${test_pipe_exit_codes[1]}" -eq 0 ]] || die "cargo test 的输出没留全（tee 退出码 ${test_pipe_exit_codes[1]}），数不了跑了几条测试" \
+    "看临时目录（${TMPDIR:-/tmp}）是不是满了或只读，腾出地方后重跑本脚本。"
 fi
 [[ $cargo_test_exit_code -eq 0 ]] || die "单测失败（退出码 $cargo_test_exit_code）" \
   "上面列出了失败的用例名。单跑一个看细节：" \

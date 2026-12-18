@@ -1,0 +1,4 @@
+exit=1
+want=single.sh:4  成功摘要没报出检查了多少项
+want=braced.sh:4  成功摘要没报出检查了多少项
+want=guarded.sh:5  成功摘要没报出检查了多少项

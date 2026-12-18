@@ -1,0 +1,1 @@
+{"tool_name": "Bash", "tool_input": {"command": "pgrep -u root -x sleep; pkill -F /run/x.pid; timeout 60 grep -rn \"pkill -f x\" ."}}

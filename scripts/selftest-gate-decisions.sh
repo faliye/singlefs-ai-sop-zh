@@ -43,12 +43,30 @@ run_scripted "gate/全绿则退出码 0" 0 \
   规则清单 各语言同步 版本纪律 "CHANGELOG 连续" 跑完没留下临时文件 \
   -- bash "$gate_package/scripts/gate.sh" "$gate_package"
 
+# 项目根给相对路径：gate.sh cd 进项目根之后，各阶段拿到的项目根照样指得到
+gate_scenario_directory="$temporary_directory/gate-relative-root"; make_gate_package "$gate_scenario_directory/package"
+run_scripted "gate/项目根给相对路径照样跑完" 0 "已实现的门禁阶段全部通过" -- \
+  bash -c 'cd "$1" && bash package/scripts/gate.sh package' gate_relative_root "$gate_scenario_directory"
+
 # 项目登记了自定义门禁目录（rules/sop-first.md）：gate.sh 自己扫「项目本地阶段」时要去那里找，不是默认的 .claude/gate.d
 gate_package="$temporary_directory/gate-registered-gate-directory"; make_gate_package "$gate_package"; mkdir -p "$gate_package/scripts/gates" "$gate_package/.claude"
 printf 'scripts/gates  # 工程脚本统一挪进项目仓根 scripts/\n' > "$gate_package/.claude/gate-directory"
 printf '#!/usr/bin/env bash\n# gate-stage: 挪过去的本地阶段\necho "  ✓ 挪过去的阶段跑到了（查了 1 项）"\n' > "$gate_package/scripts/gates/50-moved.sh"
 chmod +x "$gate_package/scripts/gates/50-moved.sh"
 run_scripted "gate/登记了自定义门禁目录就跑那里的本地阶段" 0 "挪过去的本地阶段" -- bash "$gate_package/scripts/gate.sh" "$gate_package"
+
+# 项目在 .claude/rules-lint-files 登记的文件交给「规则纪律（项目本地）」一并扫；登记写坏了这一阶段记失败（rules/rules-discipline.md）
+make_rules_lint_files_package() { # make_rules_lint_files_package <目录> <登记表的内容>
+  make_gate_package "$1"; mkdir -p "$1/.claude/rules"; printf '# 项目规则\n' > "$1/.claude/rules/local.md"
+  printf '#!/usr/bin/env bash\n%s\nif [[ "${1:-}" == --not-impl ]]; then exit 0; fi\necho "  桩 rules-lint 扫的文件：$RULES_LINT_FILES"\n' "$STUB_CONDITIONS" > "$1/scripts/rules-lint.sh"
+  printf '%s' "$2" > "$1/.claude/rules-lint-files"
+}
+gate_package="$temporary_directory/gate-rules-lint-files"
+make_rules_lint_files_package "$gate_package" $'.claude/shared-agent-body.md  # 几份 agent 共用的正文\n'
+run_scripted "gate/登记的文件交给项目本地的规则纪律" 0 "扫的文件：CLAUDE.md .claude/agents/*.md .claude/skills/*/SKILL.md .claude/shared-agent-body.md" -- bash "$gate_package/scripts/gate.sh" "$gate_package"
+gate_package="$temporary_directory/gate-rules-lint-files-bad"
+make_rules_lint_files_package "$gate_package" $'.claude/shared-agent-body.md\n'
+run_scripted "gate/规则纪律的登记没写理由记失败" 1 "rules-lint-files 有 1 行写坏了" "没写理由" -- bash "$gate_package/scripts/gate.sh" "$gate_package"
 
 # 任一阶段红 ⇒ 整道门禁必须红。这是判决点，缺了它前面所有检查都白做。
 for failing_stage in doc-lint rules-lint naming-lint selftest gate-lint shell-lint show-me-test version-discipline changelog-lint manifest; do
@@ -134,18 +152,32 @@ run_scripted "gate/--staged 给的树里有红就判红，暂存区干净也一�
   env GATE_STAGED_TREE="$gate_given_bad_tree" bash "$gate_given_tree_directory/package/scripts/gate.sh" --staged "$gate_given_tree_directory/project"
 run_scripted "gate/--staged 给的 GATE_STAGED_TREE 不是树要拒绝" 1 "不是这个仓里的一棵树" -- \
   env GATE_STAGED_TREE=0000000000000000000000000000000000000000 bash "$gate_given_tree_directory/package/scripts/gate.sh" --staged "$gate_given_tree_directory/project"
-# 同一个仓同一时刻只许一趟 --staged：临时树目录按仓根固定，里面记的 pid 还活着就拒绝；pid 不在了的算残留，清掉接着跑、判法照旧。
+# 同一个仓同一时刻只许一趟 --staged：按仓根固定的 <临时目录>.lock 上的 flock 拿不到就拒绝；拿到了，目录里剩的都是残留，清掉接着跑。
 gate_busy_scratch="${TMPDIR:-/tmp}/gate-staged-$(printf '%s' "$(cd "$gate_given_tree_directory/project" && pwd)" | git hash-object --stdin | cut -c1-12)"   # shell-lint:bytes-ok 十六进制摘要只有 ASCII
-# 占着的那一趟用一个命令行里带 gate.sh 的进程扮；pid 活着而命令行里没有 gate.sh 的（被别的进程复用了）算残留。
-python3 -c 'import time; time.sleep(600)' fake-gate.sh & gate_busy_fake_pid=$!
-mkdir -p "$gate_busy_scratch"; printf '%s\n' "$gate_busy_fake_pid" > "$gate_busy_scratch/pid"
-run_scripted "gate/--staged 另一趟还在跑就拒绝" 1 "正在这个仓上跑" -- bash "$gate_given_tree_directory/package/scripts/gate.sh" --staged "$gate_given_tree_directory/project"
-kill "$gate_busy_fake_pid" 2>/dev/null || true; wait "$gate_busy_fake_pid" 2>/dev/null || true
-mkdir -p "$gate_busy_scratch"; printf '%s\n' "$$" > "$gate_busy_scratch/pid"
-run_scripted "gate/--staged 记着的 pid 活着但不是 gate.sh，算残留接着跑" 0 "已实现的门禁阶段全部通过" -- bash "$gate_given_tree_directory/package/scripts/gate.sh" --staged "$gate_given_tree_directory/project"
-mkdir -p "$gate_busy_scratch"; printf '%s\n' 4000000000 > "$gate_busy_scratch/pid"
-run_scripted "gate/--staged 残留的临时树目录清掉接着跑" 0 "已实现的门禁阶段全部通过" -- bash "$gate_given_tree_directory/package/scripts/gate.sh" --staged "$gate_given_tree_directory/project"
-rm -rf "${gate_busy_scratch:?}"
+# 占着的那一趟用一个拿着锁的进程扮；它拿到锁之后才建 ready 文件，等到这个文件再起用例
+rm -f "$gate_busy_scratch.ready"
+python3 -c 'import fcntl, sys, time
+lock_file = open(sys.argv[1], "w"); fcntl.flock(lock_file, fcntl.LOCK_EX); open(sys.argv[2], "w").close(); time.sleep(600)' \
+  "$gate_busy_scratch.lock" "$gate_busy_scratch.ready" & gate_busy_holder_pid=$!
+until [[ -f "$gate_busy_scratch.ready" ]]; do sleep 0.1; done
+mkdir -p "$gate_busy_scratch"; printf '%s\n' "$gate_busy_holder_pid" > "$gate_busy_scratch/pid"
+run_scripted "gate/--staged 另一趟拿着锁就拒绝" 1 "正在这个仓上跑" -- bash "$gate_given_tree_directory/package/scripts/gate.sh" --staged "$gate_given_tree_directory/project"
+kill "$gate_busy_holder_pid" 2>/dev/null || true; wait "$gate_busy_holder_pid" 2>/dev/null || true; rm -f "$gate_busy_scratch.ready"
+# 上一趟被 kill -9：锁文件与临时目录都还在，没人拿着锁
+mkdir -p "$gate_busy_scratch"; printf '%s\n' 4000000000 > "$gate_busy_scratch/pid"; : > "$gate_busy_scratch.lock"
+run_scripted "gate/--staged 锁文件与目录还在而没人拿着锁，清掉接着跑" 0 "已实现的门禁阶段全部通过" "锁文件已删" -- \
+  bash -c 'bash "$1" --staged "$2" || exit $?; [[ ! -e "$3.lock" ]] && echo 锁文件已删' staged_stale "$gate_given_tree_directory/package/scripts/gate.sh" "$gate_given_tree_directory/project" "$gate_busy_scratch"
+rm -rf "${gate_busy_scratch:?}" "$gate_busy_scratch.lock"
+# 两趟同时起：每一趟要么跑完全绿，要么被拒；不许两趟都死在建临时树上，也不许一趟跑到一半被另一趟删了树
+gate_concurrent_directory="$temporary_directory/gate-staged-concurrent"; make_gate_package "$gate_concurrent_directory/package"; make_staged_project "$gate_concurrent_directory/project"
+run_scripted "gate/--staged 两趟同时起，各自跑完或被拒" 0 "两趟都有了结果" -- bash -c '
+  bash "$1" --staged "$2" > "$3/first.out" 2>&1 & first_pid=$!
+  bash "$1" --staged "$2" > "$3/second.out" 2>&1 & second_pid=$!
+  wait "$first_pid" || true; wait "$second_pid" || true
+  for run_output in "$3/first.out" "$3/second.out"; do
+    if ! grep -q -e "已实现的门禁阶段全部通过" -e "正在这个仓上跑" "$run_output"; then echo "这一趟既没跑完也没被拒：$run_output"; cat "$run_output"; exit 1; fi
+  done
+  echo 两趟都有了结果' staged_concurrent "$gate_concurrent_directory/package/scripts/gate.sh" "$gate_concurrent_directory/project" "$gate_concurrent_directory"
 # 判红的那一次也要清掉临时 worktree。外层在 set -e 下跑里层，写成「里层; rc=$?」时里层一红外层就当场退出，清理走不到。
 staged_red_cleanup=(bash -c '
   bash "$1/scripts/gate.sh" --staged "$2" >/dev/null 2>&1; gate_exit_code=$?

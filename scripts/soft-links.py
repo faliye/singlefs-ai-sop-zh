@@ -11,9 +11,10 @@
 豁免表：项目根的 .claude/soft-link-exempt，一行一条 `<相对项目根的路径>  # 理由`，理由不少于 MINIMUM_REASON_CHARACTERS 个字，
   同一条路径只许一行。没有这份文件就是一条都没豁免。
 
-判红：没登记的软链接逐个列出路径；豁免表的行写坏了（没写理由、理由太短、路径不是相对项目根的、重复）；
+判红：没登记的软链接逐个列出路径（文件名不是 UTF-8 的，那几个字节写成反斜杠 x 加两位十六进制打出来）；豁免表的行写坏了（没写理由、理由太短、路径不是相对项目根的、重复）；
   登记的路径在扫过的地方都不是软链接。
-退出码：0 通过；1 有红；3 判不了（项目根不在、git 出错、有目录读不了、脚本自己出错）。
+不在 git 仓里：照样扫文件系统，扫出没登记的照样判红；暂存区那一半查不了，照「只跑了一部分」报，没红也不算通过（退 77）。
+退出码：0 通过；1 有红；3 判不了（项目根不在、git 出错、有目录读不了、脚本自己出错）；77 不在 git 仓里、文件系统里没扫出红。
 
 用法：soft-links.py [项目根] [--staged-from <源仓>]
 管不到的：理由成不成立，靠 review；.git 目录里的不判。
@@ -27,6 +28,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from preflight import load_package_module, preflight  # noqa: E402
 REGISTRY_TABLE = load_package_module("registry_table", "registry-table.py")
+SOURCE_FILES = load_package_module("source_files", "source-files.py")
 
 EXEMPT_RELATIVE_PATH = os.path.join('.claude', 'soft-link-exempt')
 MINIMUM_REASON_CHARACTERS = 4
@@ -37,6 +39,7 @@ RULE_REFERENCE = 'rules/command-safety.md「仓里不放软链接」'
 EXIT_PASSED = 0
 EXIT_RED = 1
 EXIT_CANNOT_JUDGE = 3
+EXIT_NOTHING_TO_JUDGE = 77
 
 
 class CannotJudge(Exception):
@@ -86,8 +89,14 @@ def walk_soft_links(scanned_root):
 
 
 def run_git(project_root, *arguments):
+    # 路径按文件系统的原样解码（不是 UTF-8 的字节留成代理字符），与 os.walk 走出来的同一条路径对得上
     return subprocess.run(['git', '-C', project_root, *arguments], capture_output=True, text=True,
-                          encoding='utf-8', errors='replace')
+                          encoding='utf-8', errors='surrogateescape')
+
+
+def displayable(text):
+    """给人看的写法：不是 UTF-8 的字节写成反斜杠 x 加两位十六进制，打印不会抛异常。"""
+    return text.encode('utf-8', 'surrogateescape').decode('utf-8', 'backslashreplace')
 
 
 def indexed_soft_links(project_root):
@@ -118,7 +127,11 @@ def judge(project_root, staged_from_root):
     tracked_paths = indexed_soft_links(project_root)
     if tracked_paths is None:
         print(f'  ! {project_root} 不在 git 仓里：只扫了文件系统，暂存区里的软链接无从查起')
+        SOURCE_FILES.report_not_run(f'软链接：{displayable(project_root)} 不在 git 仓里，暂存区里的软链接没查；在 git 仓里跑')
         tracked_paths = set()
+        index_not_checked = True
+    else:
+        index_not_checked = False
     for relative_path in tracked_paths:
         found_soft_links.setdefault(relative_path, '暂存区里是软链接，工作区里不是')
     if staged_from_root:
@@ -141,16 +154,19 @@ def judge(project_root, staged_from_root):
         print(f'  ✗ 仓里有 {len(unexempt_paths)} 个软链接没在 {EXEMPT_RELATIVE_PATH} 登记：')  # gate-lint:summary
         for relative_path in unexempt_paths:
             tracked_note = '跟踪的' if relative_path in tracked_paths else '没跟踪的'
-            print(f'        {relative_path}  （{tracked_note}，{found_soft_links[relative_path]}）')  # gate-lint:detail
+            print(f'        {displayable(relative_path)}  （{tracked_note}，{displayable(found_soft_links[relative_path])}）')  # gate-lint:detail
         print('     → 怎么办：换成它指向的那一份的拷贝，或者在用到它的地方写明真实路径，再删掉软链接（跟踪的用 git rm）；'
               f'确实要留，在 {EXEMPT_RELATIVE_PATH} 登记一行 `<路径>  # 理由`（{RULE_REFERENCE}）。')
         failed = True
     if stale_exempt_paths:
-        print(f'  ✗ 豁免表里有 {len(stale_exempt_paths)} 条登记的路径不是软链接：{"、".join(stale_exempt_paths)}')
+        print(f'  ✗ 豁免表里有 {len(stale_exempt_paths)} 条登记的路径不是软链接：{"、".join(map(displayable, stale_exempt_paths))}')
         print(f'     → 怎么办：软链接已经删掉、或换成了普通文件的，把 {EXEMPT_RELATIVE_PATH} 里那一行也删掉；路径写错了的改对。')
         failed = True
     if failed:
         return EXIT_RED
+    if index_not_checked:
+        print(f'  ! 文件系统里扫了 {scanned_entry_count} 个文件与目录、软链接 {len(found_soft_links)} 个都登记了，但暂存区没查，这一轮不算通过')
+        return EXIT_NOTHING_TO_JUDGE
     print(f'  ✓ 扫了 {scanned_entry_count} 个文件与目录（.git 除外）与暂存区的 {len(tracked_paths)} 个软链接条目，'
           f'软链接 {len(found_soft_links)} 个，都登记了；豁免表 {len(exempt_reasons)} 条都指得到')
     return EXIT_PASSED

@@ -13,6 +13,9 @@
 # 射程：默认扫仓根下的 .rs / .md（SCANNED_SUFFIXES；kb 目录、装进项目的 SOP 副本、fixtures 与冻结证据除外），
 #   也可以把目录作为参数给，后缀照样只认这两种。
 # 冻结证据按项目根的 .claude/doc-lint-exclude 绕开：原样保存的输入，要改只能连同重跑一起改。
+# 比对前的规整法同 doc-lint.sh 的编号引用检查，括注里的内层编号带不带简称都行；引用认 `D1（简称）`、`D1 （简称）`，.md 里另认 `D1 (Name)`。
+# 认不出的：括注跨行的引用（doc-lint 接上后两行判，这里只看一行；源码注释续行带着 // 前缀，接上就成了简称的一部分）；
+#   比 doc-lint 窄的几种写法（紧跟的半角括号、隔着 ** 或反引号的括注、括注里没有字母与汉字的），理由写在 references_in_line 旁边。
 #
 # 用法：
 #   number-name-sync.sh [仓根] [要扫的目录…]
@@ -50,11 +53,85 @@ except REGISTRY_TABLE.RegistryProblem as problem:
     print(f'     → 怎么办：{problem.next_step}', file=sys.stderr)
     sys.exit(2)
 if not any(os.path.isdir(directory) for directory in KB_SCAN_DIRECTORIES):
+    print(f"  ! kb 目录（{'、'.join(KB_SCAN_DIRECTORIES)}）不在，没有登记位可比，本阶段无对象可判")
     sys.exit(77)
 
-# 比对前与 doc-lint.sh 判「名字不符」同一个规整法：去掉强调标记 * 与 `，连续空白压成一个，去掉两端空白
+# 编号的形状与 doc-lint.sh 的 NUMBER_PATTERN 同：简称里带的别的编号不只 D、E 两种
+NUMBER_PATTERN = r'[A-Z]+-?[0-9]+(?:[.][0-9]+)*'
+# 简称里带别的编号时，引用处可以给里面的编号也套上简称（rules/kb-discipline.md 第 5 条）：比对前把「编号（…）」的内层括注去掉，
+# 两边按同一个形态比。内层括注认紧跟与隔着空格两种、全角与半角括号，连那段空格一起去掉；判法照 doc-lint.sh 的 without_inner_names。
+INNER_NUMBER_WITH_NAME = re.compile('(' + NUMBER_PATTERN + ') *[（(]')
+def without_inner_names(text):
+    kept_parts = []
+    remaining_text = text
+    while True:
+        inner_match = INNER_NUMBER_WITH_NAME.search(remaining_text)
+        if inner_match is None:
+            return ''.join(kept_parts) + remaining_text
+        kept_parts.append(remaining_text[:inner_match.start()] + inner_match.group(1))
+        nesting_depth = 0
+        closing_position = None
+        for position in range(inner_match.end() - 1, len(remaining_text)):
+            if remaining_text[position] in '（(':
+                nesting_depth += 1
+            elif remaining_text[position] in '）)':
+                nesting_depth -= 1
+                if nesting_depth == 0:
+                    closing_position = position
+                    break
+        if closing_position is None:
+            return ''.join(kept_parts) + remaining_text[inner_match.end() - 1:]
+        remaining_text = remaining_text[closing_position + 1:]
+
+# 比对前与 doc-lint.sh 判「名字不符」同一个规整法（它的 normalize）：去掉内层括注，去掉强调标记 * 与 `，连续空白压成一个，
+# 去掉编号后面的那个空格（去掉内层括注后「D1（名字）的」成了「D1的」，与登记的「D1 的」只差这一个空格），去掉两端空白
+NUMBER_FOLLOWED_BY_SPACE = re.compile('(' + NUMBER_PATTERN + ') ')
 def normalized_short_name(text):
-    return re.sub(r'[ \t]+', ' ', re.sub(r'[*`]', '', text)).strip()
+    text = re.sub(r'[ \t]+', ' ', re.sub(r'[*`]', '', without_inner_names(text)))
+    return NUMBER_FOLLOWED_BY_SPACE.sub(r'\1', text).strip()
+
+# 引用的边界与 doc-lint.sh 判编号引用那一段同：编号前面不是字母、数字、`.`、`_`、`-`，后面不是字母、数字、`_`、`.数字`。
+# 括注认三种：紧跟的全角「（」；隔着空格的全角「（」；.md 里隔着空格的半角「(」（英文写法 `D1 (Name)`）。两种括号一起配对计深度（简称本身可以含括号）。
+# 比 doc-lint 窄的地方（kb 之外的文本不按「编号后面的括注就是简称」的约定写，照 doc-lint 那样认会把注释当简称）：
+#   紧跟的半角「(」与源码里的半角括号不认（`D2(k)` 是代码）；编号与括注之间隔着 `**`、反引号的不认（「`E2`（`mount.rs:1374`）」是注释）；
+#   括注里没有一个字母或汉字的不认（「D18 (28)」是次数）；半角括注落在「」里的不认（照抄的原话，「改装置重跑 E139 (Recommended)」是选项标签）。
+# 行内反引号里的编号不判（命令、路径、照抄的原文，doc-lint 同样不判夹在中间的）。
+# 一处引用的括注里的编号是简称的一部分，不再当引用判。括注不配对的不认。
+REFERENCE_NUMBER = re.compile(r'(?<![A-Za-z0-9._-])([ED]\d+)(?![A-Za-z0-9_]|\.[0-9])')
+FULL_WIDTH_OPENING = re.compile(r' *（')
+SPACED_HALF_WIDTH_OPENING = re.compile(r' +\(')
+NAME_CHARACTER = re.compile(r'[A-Za-z\u3040-\u30ff\u4e00-\u9fff]')
+CODE_SPAN = re.compile(r'`[^`]*`')
+QUOTATION = re.compile(r'「[^「」]*」')
+def inside_any(spans, position):
+    return any(span.start() < position < span.end() for span in spans)
+def references_in_line(line, registered_numbers, half_width_allowed):
+    covered_until = 0
+    code_spans = list(CODE_SPAN.finditer(line)) if line.count('`') % 2 == 0 else []
+    quotations = list(QUOTATION.finditer(line))
+    for number_match in REFERENCE_NUMBER.finditer(line):
+        if number_match.start() < covered_until or number_match.group(1) not in registered_numbers:
+            continue
+        if inside_any(code_spans, number_match.start()):
+            continue
+        opening_match = FULL_WIDTH_OPENING.match(line, number_match.end())
+        if opening_match is None and half_width_allowed and not inside_any(quotations, number_match.start()):
+            opening_match = SPACED_HALF_WIDTH_OPENING.match(line, number_match.end())
+        if opening_match is None:
+            continue
+        opening_position = opening_match.end() - 1
+        nesting_depth = 0
+        for position in range(opening_position, len(line)):
+            if line[position] in '（(':
+                nesting_depth += 1
+            elif line[position] in '）)':
+                nesting_depth -= 1
+                if nesting_depth == 0:
+                    written_short_name = line[opening_position + 1:position]
+                    if NAME_CHARACTER.search(written_short_name):
+                        yield number_match.group(1), written_short_name
+                    covered_until = position + 1
+                    break
 
 # 登记位按语言分开收：译文（.en.md、.ja.md 这类带语言后缀的）里的简称是译过的，一个编号在每种语言里各有一处登记位
 registered_short_names_by_language = {}
@@ -68,7 +145,9 @@ for kb_directory in KB_SCAN_DIRECTORIES:
 
 
 
-SKIPPED_DIRECTORY_NAMES = {'.git', 'node_modules', 'target'}
+SKIPPED_DIRECTORY_NAMES = {'.git', 'node_modules'}
+# 编译目录（cargo 的 target/ 这类）认目录里的 CACHEDIR.TAG，不按名字认：项目里叫 target 的普通目录照扫（同 doc-lint.sh）。
+CACHE_DIRECTORY_TAG = 'CACHEDIR.TAG'
 
 
 # 装进项目的 SOP 副本不扫：它是上游的文件，判它等于在项目侧判上游。
@@ -80,7 +159,8 @@ scan_roots = given_directories or ['.']
 scanned_files = []
 for scan_root in scan_roots:
     for directory, subdirectories, file_names in os.walk(scan_root):
-        subdirectories[:] = [subdirectory for subdirectory in subdirectories if subdirectory not in SKIPPED_DIRECTORY_NAMES and subdirectory != 'fixtures']
+        subdirectories[:] = [subdirectory for subdirectory in subdirectories if subdirectory not in SKIPPED_DIRECTORY_NAMES and subdirectory != 'fixtures'
+                             and not os.path.exists(os.path.join(directory, subdirectory, CACHE_DIRECTORY_TAG))]
         for name in file_names:
             if not name.endswith(SCANNED_SUFFIXES):
                 continue
@@ -93,9 +173,8 @@ mismatches = []
 for scanned_file in sorted(set(scanned_files)):
     registered_short_name_by_number = registered_short_names_by_language.get(PACKAGE_FAMILY.file_language(scanned_file), {})
     for line_number, line in enumerate(open(scanned_file, encoding='utf-8', errors='ignore'), 1):
-        # 简称可以含一层全角括号：[^）]* 吃到第一个「）」就停，这类引用怎么写都判红（实测）。
-        for number, written_short_name in re.findall(r'([ED]\d+)（((?:[^（）]|（[^（）]*）)*)）', line):
-            if number in registered_short_name_by_number and normalized_short_name(registered_short_name_by_number[number]) != normalized_short_name(written_short_name):
+        for number, written_short_name in references_in_line(line, registered_short_name_by_number, scanned_file.endswith('.md')):
+            if normalized_short_name(registered_short_name_by_number[number]) != normalized_short_name(written_short_name):
                 mismatches.append((scanned_file, line_number, number, written_short_name, registered_short_name_by_number[number]))
 
 if mismatches:
@@ -109,12 +188,13 @@ if mismatches:
     if len(mismatches) > len(listed_mismatches):
         print(f'     …… 另有 {len(mismatches)-len(listed_mismatches)} 处；全量清单：NUMBER_NAME_SYNC_VERBOSE=1')
     print('     → 简称照登记位抄（各正文首行 `## D<n> 简称 —— 状态`）。')
-    print('     → 若是「）」写成了半角「)」，括注不闭合，正则会一路吃到下一个右括号。')
+    print('     → 括注里全角、半角括号一起配对：简称自己带括号的，左右括号的个数要对得上。')
     print('     → 冻结证据目录不在扫描范围：那是原样保存的输入，改它等于让产物对不上输入。')
     sys.exit(1)
 
 scanned_file_count = len(set(scanned_files))
 if scanned_file_count == 0:
+    print(f"  ! 扫描范围（{'、'.join(scan_roots)}）里一个 {' / '.join(SCANNED_SUFFIXES)} 文件都没有，本阶段无对象可判")
     sys.exit(77)
 print(f'  ✓ 编号与简称一致（扫 {scanned_file_count} 个文件，冻结证据按证据链原样保留）')
 PY

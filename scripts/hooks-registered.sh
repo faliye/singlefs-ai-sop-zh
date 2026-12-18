@@ -6,9 +6,11 @@
 #
 # 钩子被删掉或改坏时那道闸静默消失，只有门禁会在它消失时说话。
 #
-# 判据，对项目登记的钩子目录（默认 `.claude/hooks/`）与装进来的 SOP 副本 `scripts/claude-hooks/` 下每个 `*.sh`：
-#   注册：`.claude/settings.json` 的 hooks.* 里有一条 command 指向它（按文件名的边界认，见 hook-registrations.py）；
-#   自证：它带 `--selftest` 时，自证要通过（自证本身证明这道闸会拒绝）；
+# 判据，对项目登记的钩子目录（默认 `.claude/hooks/`）与装进来的 SOP 副本 `scripts/claude-hooks/` 下每个 `*.sh`，
+#   与文件名带 `-`、或文件头写了 `# hook-events:` 的 `*.py`（文件名只用下划线、文件头没写 hook-events 的 .py 当被 import 的库，不判）：
+#   注册：`.claude/settings.json` 的 hooks.* 里有一条 command 跑的就是它（命令词或解释器后面第一个词；带目录时目录的末几段
+#      是它所在的钩子目录：项目的登记目录、副本的 scripts/claude-hooks；见 hook-registrations.py 的「指向」）；
+#   自证：它带 `--selftest` 时，自证要通过（自证本身证明这道闸会拒绝；.py 用 python3 起，别的用 bash 起）；
 #   事件：它文件头写了 `# hook-events: <事件> …` 时，每个事件都有一条注册指向它；
 #      写成 `<事件>:<工具名>` 的，那条注册的 matcher 还要认得这个工具名（空 matcher 与 * 认全部）。
 #   会话检查项：项目有 `.claude/session-checks/` 时，交给 session-checks.py --check-items 判每一项的文件头、执行位与 --selftest
@@ -22,6 +24,7 @@
 # 例外：副本里的钩子文件头写了 `# hook-registration: optional <理由>`，项目可以不注册它，
 #   成功那句逐个列出没注册的可选钩子；注册了就照自证、事件两条判。项目自己的钩子写这一行不算数：不用就连文件删掉。
 # 一个钩子都没有时退 77（本次无对象可判），不报绿。有钩子却没有 settings.json 判红：那等于每一个都没注册。
+# 仓根（参数）不存在判红：不判的话 cd 失败、仓根成了空串，去读 /.claude/settings.json。
 #
 # 用法：
 #   hooks-registered.sh [仓根]
@@ -39,7 +42,8 @@ case "${HOOKS_REGISTERED_BREAK:-}" in
   *) die "HOOKS_REGISTERED_BREAK 的值不认：${HOOKS_REGISTERED_BREAK}" "只认 dispatch-unchecked、package-dispatch-ignored、own-registrations-ignored；不是在自证里弄坏判据的话，不要设这个变量。" ;;
 esac
 
-PROJECT_ROOT="$(cd "${1:-.}" && pwd)"
+PROJECT_ROOT="$(cd "${1:-.}" 2>/dev/null && pwd)"
+[[ -n "$PROJECT_ROOT" ]] || die "找不到仓根：${1:-.} 不是一个进得去的目录" "传项目根的路径（不传就用当前目录），确认它在、有权限进去。"
 SETTINGS_FILE="$PROJECT_ROOT/.claude/settings.json"
 PACKAGE_HOOKS_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/claude-hooks"
 
@@ -52,7 +56,8 @@ run_hook_selftest() {
     cache_key="$(sha256sum < "$hook_file")"; cache_key="${cache_key%% *}"
     if [[ -f "$HOOKS_REGISTERED_SELFTEST_CACHE/$cache_key.out" ]]; then cat "$HOOKS_REGISTERED_SELFTEST_CACHE/$cache_key.out"; return 0; fi
   fi
-  raw_output="$(bash "$hook_file" --selftest 2>&1)"; exit_code=$?
+  if [[ "$hook_file" == *.py ]]; then raw_output="$(python3 "$hook_file" --selftest 2>&1)"; exit_code=$?
+  else raw_output="$(bash "$hook_file" --selftest 2>&1)"; exit_code=$?; fi
   printf '%s\n' "$raw_output"
   if [[ $exit_code -eq 0 && -n "$cache_key" ]]; then
     mkdir -p "$HOOKS_REGISTERED_SELFTEST_CACHE" && printf '%s\n' "$raw_output" > "$HOOKS_REGISTERED_SELFTEST_CACHE/$cache_key.out.$$" \
@@ -79,7 +84,12 @@ HOOKS_DIRECTORY="$PROJECT_ROOT/$HOOKS_RELATIVE_DIRECTORY"
 hook_files=()
 for directory in "$HOOKS_DIRECTORY" "$PACKAGE_HOOKS_DIRECTORY"; do
   [[ -d "$directory" ]] || continue
-  while IFS= read -r found_hook_file; do [[ -n "$found_hook_file" ]] && hook_files+=("$found_hook_file"); done < <(find "$directory" -maxdepth 1 -name '*.sh' -type f | sort)
+  while IFS= read -r found_hook_file; do
+    [[ -n "$found_hook_file" ]] || continue
+    # .py 只认文件名带 - 的（import 不进来，只能当入口跑）与文件头写了 hook-events 的：只用下划线的是钩子 import 的库
+    if [[ "$found_hook_file" == *.py && "$(basename "$found_hook_file")" != *-* ]] && ! grep -q '^# hook-events:' "$found_hook_file"; then continue; fi
+    hook_files+=("$found_hook_file")
+  done < <(find "$directory" -maxdepth 1 \( -name '*.sh' -o -name '*.py' \) -type f | sort)
 done
 ((${#hook_files[@]})) || { warn "项目的 $HOOKS_DIRECTORY 与装进来的副本里一个钩子都没有，本阶段无对象可判（这不是通过）"; exit 77; }
 if [[ ! -f "$SETTINGS_FILE" ]]; then
@@ -108,6 +118,10 @@ if [[ -z "$all_registrations" ]]; then
 fi
 
 hook_events_of() { sed -n 's/^# hook-events:[[:space:]]*//p' "$1" | head -1; }
+# 注册命令里那个词带目录时，目录的末几段要是这一串（hook-registrations.py --directory）：副本的钩子是 scripts/claude-hooks，项目的是登记的钩子目录
+registration_directory_of() { # registration_directory_of <钩子文件>
+  if [[ "$(dirname "$1")" == "$PACKAGE_HOOKS_DIRECTORY" ]]; then printf 'scripts/claude-hooks'; else printf '%s' "$HOOKS_RELATIVE_DIRECTORY"; fi
+}
 # 副本里的钩子声明可以不注册时，echo 出它的理由；没声明、或是项目自己的钩子，什么都不出
 optional_registration_reason_of() {
   [[ "$(dirname "$1")" == "$PACKAGE_HOOKS_DIRECTORY" ]] || return 0
@@ -128,7 +142,7 @@ dispatch_problems_of() {
   child_name="$(basename "$child_file")"
   dispatcher_file="$PROJECT_ROOT/$dispatcher_relative"
   if [[ ! -f "$dispatcher_file" ]]; then echo "入口 $dispatcher_relative 不存在"; return 0; fi
-  if ! dispatcher_registrations="$(python3 "$REGISTRATIONS_READER" --for "$(basename "$dispatcher_file")" "$SETTINGS_FILE" 2>&1)"; then
+  if ! dispatcher_registrations="$(python3 "$REGISTRATIONS_READER" --for "$(basename "$dispatcher_file")" --directory "$(dirname "$dispatcher_relative")" "$SETTINGS_FILE" 2>&1)"; then
     echo "入口 $dispatcher_relative 的注册读不出来：$dispatcher_registrations"; return 0
   fi
   [[ -n "$dispatcher_registrations" ]] || problems+=("入口 $dispatcher_relative 没在 settings.json 里注册")
@@ -140,7 +154,7 @@ dispatch_problems_of() {
   if [[ -n "$dispatcher_registrations" ]]; then
     # 子判据自己在 settings.json 里直接注册的几条照算，与入口的注册合起来判每个事件挂没挂上
     local own_registrations covering_registrations
-    if ! own_registrations="$(python3 "$REGISTRATIONS_READER" --for "$child_name" "$SETTINGS_FILE" 2>&1)"; then
+    if ! own_registrations="$(python3 "$REGISTRATIONS_READER" --for "$child_name" --directory "$(registration_directory_of "$child_file")" "$SETTINGS_FILE" 2>&1)"; then
       echo "它自己的注册读不出来：$own_registrations"; return 0
     fi
     covering_registrations="$dispatcher_registrations"
@@ -177,7 +191,7 @@ for hook_file in "${hook_files[@]}"; do
     [[ -z "$dispatch_problems" ]] || dispatch_failures+=("$hook_file_name（经 $dispatcher_relative 分派）：$dispatch_problems")
   else
   # 读注册失败与「没注册」分开：吞掉的话，这一次读失败的钩子被报成「没在 settings.json 里注册」，出路指错了地方
-  if ! hook_registrations="$(python3 "$REGISTRATIONS_READER" --for "$hook_file_name" "$SETTINGS_FILE" 2>/dev/null)"; then
+  if ! hook_registrations="$(python3 "$REGISTRATIONS_READER" --for "$hook_file_name" --directory "$(registration_directory_of "$hook_file")" "$SETTINGS_FILE" 2>/dev/null)"; then
     unreadable_registration_hooks+=("$hook_file_name")
     continue
   fi
@@ -187,7 +201,7 @@ for hook_file in "${hook_files[@]}"; do
     for package_dispatch_pair in ${package_dispatch_pairs[@]+"${package_dispatch_pairs[@]}"}; do
       [[ "${package_dispatch_pair%%$'\t'*}" == "$hook_file_name" ]] || continue
       dispatched_by_project_entry=1
-      if ! dispatcher_registrations="$(python3 "$REGISTRATIONS_READER" --for "$(basename "${package_dispatch_pair#*$'\t'}")" "$SETTINGS_FILE" 2>/dev/null)"; then
+      if ! dispatcher_registrations="$(python3 "$REGISTRATIONS_READER" --for "$(basename "${package_dispatch_pair#*$'\t'}")" --directory "$HOOKS_RELATIVE_DIRECTORY" "$SETTINGS_FILE" 2>/dev/null)"; then
         dispatcher_unreadable=1; break
       fi
       [[ -z "$dispatcher_registrations" ]] || hook_registrations+="${hook_registrations:+$'\n'}$dispatcher_registrations"

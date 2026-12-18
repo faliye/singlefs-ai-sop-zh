@@ -38,14 +38,18 @@ for scanned_directory in "${SCANNED_DIRECTORIES[@]}"; do
   scanned_parent_directory="$scanned_directory"; [[ -d "$scanned_parent_directory" ]] || scanned_parent_directory="$(dirname "$scanned_directory")"
   scanned_repository_root="$(cd "$scanned_parent_directory" && git rev-parse --show-toplevel 2>/dev/null || true)"
   if [[ -z "$scanned_repository_root" ]]; then unjudged_directories+=("$scanned_directory（不在 git 仓里）"); continue; fi
+  # 交给 `git -C <仓根> ls-files` 的路径先取成物理的绝对路径：相对路径会按仓根解（不是按当前目录），
+  # 仓根又是 git 给的物理路径，经软链接进来的逻辑路径它认成「在仓外」
+  scanned_absolute_path="$(cd "$scanned_parent_directory" && pwd -P)"
+  [[ -d "$scanned_directory" ]] || scanned_absolute_path+="/$(basename "$scanned_directory")"
   any_directory_in_repository=1
   checked_before_this_directory=$checked_script_count
   # 整份读进来再逐行判：接管道的话，循环体里的计数留在子 shell 里出不来。
-  entries="$(git -C "$scanned_repository_root" ls-files -s -z -- "$scanned_directory" | tr '\0' '\n' || true)"
+  entries="$(git -C "$scanned_repository_root" ls-files -s -z -- "$scanned_absolute_path" | tr '\0' '\n' || true)"
   while IFS= read -r entry; do
     [[ -n "$entry" ]] || continue
     mode="${entry%% *}"; path="${entry#*$'\t'}"
-    case "$path" in */fixtures/*) continue ;; esac
+    case "$path" in fixtures/*|*/fixtures/*) continue ;; esac
     case "$path" in *.sh|*.py|githooks/*|*/githooks/*) ;; *) continue ;; esac
     checked_script_count=$((checked_script_count + 1))
     worktree_file_path="$scanned_repository_root/$path"

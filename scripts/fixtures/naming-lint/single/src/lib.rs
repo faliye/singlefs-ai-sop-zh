@@ -62,3 +62,8 @@ pub fn search() -> u64 {
 pub fn weight_for_side_a() -> u8 {
     1
 }
+
+pub fn pair_sum(value_pair: (u8, u8)) -> u8 {
+    let (a_1, a_2) = value_pair;
+    a_1 + a_2
+}

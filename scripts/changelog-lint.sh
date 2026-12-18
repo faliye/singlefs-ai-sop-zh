@@ -13,7 +13,7 @@
 #   2. 最新一节 = VERSION
 #   3. 相邻两节是紧后一版，不许跳号、重复、倒序
 #   4. 一节都没有不算通过
-#   5. 版本节的日期不许是编的：早于本仓第一个提交出宽限、或晚于最晚时区的今天，判红（lib.sh 的 date_out_of_range）
+#   5. 版本节的日期不许是编的：日历上没有这一天、早于本仓第一个提交出宽限、或晚于最晚时区的今天，判红（lib.sh 的 date_out_of_range）
 #
 # 只对 SOP 仓本身有意义（gate.sh 只在被判的仓是 SOP 仓时才调它），各语言仓各判各的 CHANGELOG。
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

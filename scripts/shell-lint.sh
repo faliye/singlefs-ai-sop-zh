@@ -15,6 +15,9 @@
 #
 #   S2 pkill -f / killall
 #      模式串会匹配到 wrapper 自己的命令行，杀掉自己的 shell。
+#      -f 可以夹在带值的选项之后、写在模式串之后；命令名前面可以有变量赋值与 timeout、nohup 这类包装（判据见 lib.sh 的 PATTERN_KILL_RE）。
+#      认不出：包装命令带不是选项也不是数的值（`sudo -u 用户 pkill`、`timeout -s KILL 5 pkill`）、eval 带引号的参数、变量里拼出来的命令、
+#      pkill 与 -f 之间夹着带汉字或引号里带空格的词。
 #
 #   S3 pgrep 的全模式匹配（pgrep -f）
 #      接 kill 是 pkill -f 的另一种拼法；放进等待循环会命中循环自己所在的命令行、永远不退出；
@@ -22,28 +25,37 @@
 #
 #   S4 会静默丢掉未提交改动的 git 命令（checkout / restore / clean / reset --hard）
 #      脚本跑的时候没人在旁边看 git status，而这些命令没有 undo。
+#      git 与子命令之间的全局选项（-C、-c、--no-pager、--git-dir=… 这类）都跳过；git 写成以 GIT / git 开头的变量也认。
+#      认不出：-C 与路径粘在一起（`-C"$repo"`）、git 经别的名字的变量或函数调用。
 #
 #   S5 `rm -rf "$VAR/..."` 没有空值守卫
 #      变量为空时它从根目录往下删。写成 `"${VAR:?}/..."` 就拦住了。
 #      由几段变量拼成的变量（`dir="$root/$name/x"` 之后 `rm -rf "${dir:?}"`）另判：`:?` 只挡整串为空，挡不住其中一段为空。
 #      拼的那一行每一段都带守卫（`dir="${root:?}/${name:?}/x"`）的放行：有一段没带就判红。
+#      守卫只认 `:?`：`${VAR%/}`、`${VAR:-}` 这类变量为空时同样展开成空串，算没守卫。行尾 `\` 续行的先并成一行再判。
 #
 #   S6 不带参数的 `wait`
 #      它的退出码恒为 0，并行跑的检测项红了几个父进程都不知道；后台体里写 `|| bad=1` 也一样（那是 S1）。
 #      收法见 rules/command-safety.md「并行不许把失败吃掉」。
 #      退出码确实在别处收了的，在那一行写 `# shell-lint:exit-collected <怎么收的>` 放行，理由不许省。
+#      wait 后面接 `;`、`&&`、`||`、`}`、`)`、只接重定向，都算不带参数。
 #
 #   S7 pipefail 下以提前退出的 `grep -q` 收尾的管道
 #      grep 命中就退出，前段吃 SIGPIPE，管道返回 141，`if` 把它读成「没命中」。
+#      脚本自己写了 `set … pipefail`，或者它 source 的库设了（本包的 lib.sh 就设），都算设了。
+#      故意留着这个坑的那一行（弄坏开关要复现它）在行尾写 `# shell-lint:pipe-early-exit-intended <理由>` 放行，理由至少 8 个字。
+#      认的拼法：`|` 与 `|&`；-q 在别的选项后面、--quiet、--silent；管道符在上一行行尾（中间隔着续行的 `\` 也算）；
+#      pipefail 由 `set … pipefail` 或 `shopt -so pipefail` 开。认不出：grep 前面套了 sudo、command 这类，grep 写成变量。
 #
 #   S8 拿文件大小判 /proc、/sys、cgroupfs 下的文件空不空
 #      procfs 与 cgroupfs 的文件大小报 0，sysfs 报 4096，都不反映内容：`[ -s ]` 在前两处恒假、在 sysfs 恒真。
 #      只认 `[ -s ]` / `test -s`、`stat` 的 `%s`、`find` 的 `-size` / `-empty` 三种写法，
-#      而且路径要字面以 /proc/、/sys/ 开头，或文件名是 `cgroup.<名字>`；路径全在变量里、文件名也认不出的不判。
+#      而且路径要字面是 /proc、/sys 或以 /proc/、/sys/ 开头（find 的起点常不带尾斜杠），或文件名是 `cgroup.<名字>`；路径全在变量里、文件名也认不出的不判。
 #
 #   S9 ${*#…}、${@#…}（与 ##、%、%%）的模式里带空格
 #      bash 对 $* 与 $@ 做这几种去除时逐个参数各去一次再拼，空格只出现在拼好的串里，所以一处都去不掉。
-#   S10 往人看的输出里按字节截：同一行里有 cut 带 -c 或 -b、head 或 tail 带 -c，又往外打（say、bad、howto、echo、printf 或 ✗）
+#   S10 往人看的输出里按字节截：同一行里有 cut 带 -c、-b（--characters、--bytes）、head 或 tail 带 -c（--bytes），
+#      又往外打（say、bad、howto、warn、ok、die、echo、printf 或 ✗）；按字节截的选项在别的选项后面也认。
 #      GNU 的这几种都按字节数，多字节字截在中间就留下半个字。只截 ASCII 的（十六进制摘要这类）在那一行写 # shell-lint:bytes-ok <理由>。
 #
 # 管道退出码只做了 S7 那一种。
@@ -64,19 +76,32 @@ for extra_scan_directory in "$@"; do [[ -d "$extra_scan_directory" ]] && SCAN_RO
 [[ -n "${GATE_IN_STAGE:-}" ]] || head1 "shell 纪律检查"
 
 # S4：只想撤一处临时改动，`git checkout <文件>` 会把同文件里当轮所有未提交的改动一起冲掉。
-S4_DISCARDING_GIT_COMMAND_PATTERN="$CMD_POS"'git[[:space:]]+((-C[[:space:]]+[^[:space:]]+[[:space:]]+)?)(checkout|restore|clean)([[:space:]]|$)'
-S4_HARD_RESET_PATTERN="$CMD_POS"'git[[:space:]]+((-C[[:space:]]+[^[:space:]]+[[:space:]]+)?)reset[[:space:]]+.*--hard'
+# git 本身可以写成变量（`"$GIT"`、`$git_command`，变量名以 GIT 或 git 开头）；git 与子命令之间可以夹全局选项：
+# 带值的 `-C <路径>`、`-c <键=值>`、`--git-dir <路径>` 这类（值可以带引号、引号里可以有空格），与 `--no-pager`、`--git-dir=…` 这类不带值的。
+S4_GIT_COMMAND_PATTERN="$CMD_POS"'("?\$\{?(GIT|git)[A-Za-z0-9_]*\}?"?|git)[[:space:]]+'
+S4_GIT_GLOBAL_OPTIONS_PATTERN='(((-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env)[[:space:]]+("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:]]+)|--?[A-Za-z][A-Za-z-]*(=[^[:space:]]*)?)[[:space:]]+)*'
+S4_DISCARDING_GIT_COMMAND_PATTERN="$S4_GIT_COMMAND_PATTERN$S4_GIT_GLOBAL_OPTIONS_PATTERN"'(checkout|restore|clean)([[:space:]]|$)'
+S4_HARD_RESET_PATTERN="$S4_GIT_COMMAND_PATTERN$S4_GIT_GLOBAL_OPTIONS_PATTERN"'reset[[:space:]]+.*--hard'
 
 # S5：只判变量后面还跟着路径的那种：`rm -rf "$directory"` 变量为空是 `rm -rf ""`，rm 自己会拒。
 # 分两步判，不写成一整条正则：一整条只认得第一个参数，而且靠「整行含 :? 就跳过」来放过守卫，
 # 于是 `rm -rf "$directory"/x`、`rm -rf -- "$directory/x"`、`rm -rf "${cache_directory:?}/x" "$output_directory/y"` 三种全绿。
 # 第一步挑出命令位置上的 rm -r…，第二步只在 rm 自己那一段（到第一个 `;`、`&`、`|` 为止）里逐个参数找没守卫的变量路径，
 # 同一行 rm 前后别的命令（`[[ … "$directory"/x ]] && rm …`、`rm -rf "$directory" && mkdir -p "$directory/work"`）里的变量路径不算 rm 的参数：
-# 守卫形态 `${名字:?}` 的 `}` 前面有 `:?`，S5_UNGUARDED_PATH_ARGUMENT_PATTERN 两个分支都匹配不上。
+# 守卫只认 `${名字:?…}`：`${名字%/}`、`${名字:-}`、`${名字-默认}` 在变量为空时一样展开成空串，S5_UNGUARDED_PATH_ARGUMENT_PATTERN 照样算没守卫。
+# 行尾 `\` 续行的先并成一行再判（行号记在 rm 那一行）：`rm -rf \` 下一行才是参数的，不并就看不到参数。
 S5_RECURSIVE_RM_PATTERN="$CMD_POS"'rm([[:space:]]+-[[:alnum:]-]+)*[[:space:]]+-[[:alnum:]-]*[rR]'
-S5_UNGUARDED_PATH_ARGUMENT_PATTERN='\$(\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)"?/'
+S5_UNGUARDED_PATH_ARGUMENT_PATTERN='\$(\{[A-Za-z_][A-Za-z0-9_]*([^:}A-Za-z0-9_][^}]*|:[^?}][^}]*)?\}|[A-Za-z_][A-Za-z0-9_]*)"?/'
 # 值只取到这一个赋值为止：带双引号的到收尾的引号，不带的到空白或 `;`；同一行后面别的赋值另算。
 S5_ASSIGNMENT_VALUE_PATTERN='(^|[;&|[:space:]])(local[[:space:]]+|export[[:space:]]+|declare[[:space:]]+(-[[:alpha:]]+[[:space:]]+)?)?NAME=("[^"]*"|[^[:space:];"'"'"']*)'
+# 续行并成一行：拼好的那一行印在起头那一行的行号上，被并进去的几行印成空行，行号对得上原文件。注释行末尾的 `\` 不续行。
+S5_CONTINUATION_JOIN_PROGRAM='
+  { if (!held_line_count && $0 ~ /^[ \t]*#/) { print; next }
+    text = (held_line_count ? held_text " " : "") $0
+    if (text ~ /\\$/) { sub(/\\$/, "", text); held_text = text; held_line_count++; next }
+    print text; for (held_index = 0; held_index < held_line_count; held_index++) print ""
+    held_text = ""; held_line_count = 0 }
+  END { if (held_line_count) { print held_text; for (held_index = 1; held_index < held_line_count; held_index++) print "" } }'
 S5_EXPANSION_PATTERN='\$\{?[A-Za-z_][A-Za-z0-9_]*(:\?)?'
 # 一个变量算「由几段变量拼成、有一段没守卫」：这份文件里给它赋的某个值带 `/`、里面至少两处变量展开、其中至少一处不是 `${名字:?…}`。
 s5_joined_with_unguarded_segment() { # s5_joined_with_unguarded_segment <变量名> <文件> → 是就退 0
@@ -92,9 +117,10 @@ s5_joined_with_unguarded_segment() { # s5_joined_with_unguarded_segment <变量�
   return 1
 }
 
-# S6：只判后面什么都不跟的：`wait "$pid"`、`wait -n`、`wait $job` 都收得到退出码，不判。
-# 结尾的 `;` 与行尾注释算不跟参数：`wait;` 与 `wait  # 等虚机` 一样吃掉失败。
-S6_BARE_WAIT_PATTERN="$CMD_POS"'wait[[:space:]]*;?[[:space:]]*(#.*)?$'
+# S6：只判不带参数的：`wait "$pid"`、`wait -n`、`wait $job` 都收得到退出码，不判。
+# wait 后面只跟着重定向（`2>/dev/null`、`&>/dev/null`）、再接命令结束（行尾、`;`、`&&`、`||`、`|`、`}`、`)`）或行尾注释的，都算不带参数：
+# `wait; echo done`、`wait || true`、`{ wait; }` 一样吃掉失败。重定向后面还跟着参数的（`wait 2>/dev/null "$pid"`）不判。
+S6_BARE_WAIT_PATTERN="$CMD_POS"'wait([[:space:]]+[0-9]*(>>?|<|>&|&>>?)[[:space:]]*[^[:space:];&|)}]+)*[[:space:]]*($|[;&|)}]|#)'
 S6_EXIT_COLLECTED_MARKER='shell-lint:exit-collected'
 S6_EXIT_COLLECTED_MARKER_WITH_REASON="$S6_EXIT_COLLECTED_MARKER"'[[:space:]]+[^[:space:]]'
 S10_BYTES_OK_MARKER='shell-lint:bytes-ok'
@@ -102,34 +128,69 @@ S10_BYTES_OK_MARKER_WITH_REASON="$S10_BYTES_OK_MARKER"'[[:space:]]+[^[:space:]]'
 
 # S7：前段输出越大（git show / git diff）、机器越忙越容易撞上。
 # 复现：`set -uo pipefail; yes X | head -200000 | grep -q X` 稳定返回 141。
-# 三种不判：脚本没设 pipefail（管道退出码本来就只看最后一段）；
+# 三种不判：脚本没设 pipefail（管道退出码本来就只看最后一段；自己没写、source 进来的库也没设才算没设）；
 # `grep -q … <<<"$变量"` 这种没有前段的形态；`… || grep -q 模式 文件` 这种「或」链（`||` 不是管道，正则要 `|` 前面不是 `|`）。
-S7_PIPE_INTO_QUIET_GREP_PATTERN='(^|[^|])\|[[:space:]]*grep[[:space:]]+(-[A-Za-z]*q[A-Za-z]*)([[:space:]]|$)'
-S7_PIPEFAIL_SETTING_PATTERN='^[[:space:]]*set[[:space:]].*pipefail'
+# 管道符认 `|` 与 `|&`；grep 的「静默」那一位可以在别的选项之后（`grep -E -q`、`grep -m 1 -q`），长写法 `--quiet`、`--silent` 也算。
+# 管道符在上一行行尾、grep 在下一行行首的，判之前先给下一行补上管道符（S7_JOINED_LINES_PROGRAM，行号不变）。
+S7_PIPE_INTO_QUIET_GREP_PATTERN='(^|[^|])\|&?[[:space:]]*grep([[:space:]]+[^[:space:];&|]+)*[[:space:]]+(-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)([[:space:]]|$)'
+S7_PIPEFAIL_SETTING_PATTERN='^[[:space:]]*(set[[:space:]].*pipefail|shopt[[:space:]]+(-[[:alpha:]]+[[:space:]]+)+pipefail)'
+S7_JOINED_LINES_PROGRAM='
+  { line = $0
+    if (pending_pipe && line !~ /^[ \t]*(#|$)/) { print "| " line; pending_pipe = 0 } else print line
+    if (line ~ /^[ \t]*#/ || line ~ /^[ \t]*$/) next
+    pending_pipe = (line ~ /(^|[^|])[|]&?[ \t]*\\?[ \t]*$/) }'
+S7_SOURCE_LINE_PATTERN='^[[:space:]]*(source|\.)[[:space:]]+'
+S7_SOURCED_PATH_TAIL_PATTERN='((\.\./)*[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*\.sh)["'"'"']?[[:space:]]*([#;].*)?$'
+S7_SOURCE_FOLLOW_DEPTH=3
+S7_INTENDED_MARKER='shell-lint:pipe-early-exit-intended'
+S7_INTENDED_REASON_MINIMUM_CHARACTERS=8
 
 # S8：分两步判，同 S5：先挑出带大小判据的那一段，再看那一段里的路径是不是伪文件系统上的。
 # 只看判据自己那一段：`[[ -s "$log" ]] && cat /proc/loadavg` 里的 /proc 不是 -s 的参数。
 # `$root/proc/x` 这种前面接着变量或名字的不算 /proc：PSEUDO_FILESYSTEM_PATH_PATTERN 要求 /proc、/sys 前面不是名字字符。
-S8_PSEUDO_FILESYSTEM_PATH_PATTERN='(^|[^A-Za-z0-9_.}-])/(proc|sys)/|(^|/)cgroup\.[a-z]+'
+# find 的起点常写成不带尾斜杠的 `/proc`、`/sys`：后面接 `/`、空白、引号或行尾都算。
+S8_PSEUDO_FILESYSTEM_PATH_PATTERN='(^|[^A-Za-z0-9_.}-])/(proc|sys)([/"'"'"'[:space:]]|$)|(^|/)cgroup\.[a-z]+'
 S8_SIZE_TEST_SEGMENT_PATTERN='(\[\[?|(^|[^A-Za-z0-9_-])test|&&|\|\||-a|-o)[[:space:]]+(![[:space:]]+)?-s[[:space:]]+[^][:space:];&|]+'
 S8_STAT_SIZE_SEGMENT_PATTERN='(^|[^A-Za-z0-9_-])stat[[:space:]][^;&|]*%s[^;&|]*'
 S8_FIND_SIZE_SEGMENT_PATTERN='(^|[^A-Za-z0-9_-])find[[:space:]][^;&|]*-(size|empty)([[:space:]][^;&|]*)?'
 # S9：$* 与 $@ 的去除逐个参数各做一次，模式里带空格就是想对拼好的整串去。
 S9_PER_PARAMETER_TRIM_PATTERN='\$\{[*@](#|##|%|%%)[^}]*[[:space:]][^}]*\}'
 # S10：先挑出按字节截的那一段，再看同一行是不是往人看的输出里打。
-S10_BYTE_CUT_PATTERN='(^|[^A-Za-z0-9_-])(cut[[:space:]]+-[cb]|head[[:space:]]+-c|tail[[:space:]]+-c)'
-S10_HUMAN_OUTPUT_PATTERN='(^|[^A-Za-z0-9_-])(say|bad|howto|echo|printf)([[:space:]]|$)|✗'
+# 按字节截的选项可以在别的选项之后（`cut -d, -c1-3`、`head -n 5 -c 40`），长写法 `--bytes`、`--characters` 也算。
+S10_BYTE_CUT_PATTERN='(^|[^A-Za-z0-9_-])(cut([[:space:]]+-[^[:space:]]+)*[[:space:]]+(-[cb]|--bytes|--characters)|(head|tail)([[:space:]]+-[^[:space:]]+)*[[:space:]]+(-c|--bytes))'
+S10_HUMAN_OUTPUT_PATTERN='(^|[^A-Za-z0-9_-])(say|bad|howto|warn|ok|die|echo|printf)([[:space:]]|$)|✗'
 
 # S2 / S3 的判据（PATTERN_KILL_RE、PATTERN_PGREP_RE）与命令位置 CMD_POS 都定义在 lib.sh 一处：
 # S2 / S3 与会话钩子 claude-hooks/pattern-process-guard.sh 共用，CMD_POS 与 gate-lint 共用。
 # 只认命令位置：一个记号出现在字符串里（本脚本自己的 bad 消息就是）不等于它被执行了。
+
+# S7：脚本算不算设了 pipefail。自己有 `set … pipefail` 那一行算；source 进来的库有也算，往下跟 S7_SOURCE_FOLLOW_DEPTH 层。
+# source 的路径多半带变量，只取末尾那段字面路径：先照它相对脚本所在目录找，再按文件名在同目录、上一层、lib/ 下找；
+# 名叫 lib.sh 而近处找不到的，当成本包的 lib.sh（项目的门禁阶段经变量路径 source 它）。
+script_sets_pipefail() { # script_sets_pipefail <脚本> [还能往下跟几层]
+  local script_file="$1" remaining_depth="${2:-$S7_SOURCE_FOLLOW_DEPTH}"
+  local source_line sourced_path_tail sourced_file_name script_directory candidate_file
+  if grep -qE "$S7_PIPEFAIL_SETTING_PATTERN" "$script_file"; then return 0; fi
+  if [[ $remaining_depth -le 0 ]]; then return 1; fi
+  script_directory="$(dirname "$script_file")"
+  while IFS= read -r source_line; do
+    [[ "$source_line" =~ $S7_SOURCED_PATH_TAIL_PATTERN ]] || continue
+    sourced_path_tail="${BASH_REMATCH[1]}"; sourced_file_name="${sourced_path_tail##*/}"
+    for candidate_file in "$script_directory/$sourced_path_tail" "$script_directory/$sourced_file_name" \
+                          "$script_directory/../$sourced_file_name" "$script_directory/lib/$sourced_file_name"; do
+      if [[ -f "$candidate_file" && ! "$candidate_file" -ef "$script_file" ]] && script_sets_pipefail "$candidate_file" $((remaining_depth-1)); then return 0; fi
+    done
+    if [[ "$sourced_file_name" == lib.sh ]] && grep -qE "$S7_PIPEFAIL_SETTING_PATTERN" "$PACKAGE_SCRIPTS_DIRECTORY/lib.sh"; then return 0; fi
+  done < <(grep -E "$S7_SOURCE_LINE_PATTERN" "$script_file" || true)
+  return 1
+}
 
 failure_count=0; checked_script_count=0
 for scan_root in "${SCAN_ROOTS[@]}"; do
 # 装进项目的 SOP 副本不扫：它由上游自己的门禁管，而它带着一整套故意写坏的样本，
 # 项目里单跑时会被当成项目自己的违规报出来。
 PACKAGE_FAMILY_NAME="$(package_i18n_value family)"
-EXCLUDED_PATH_ARGUMENTS=(-not -path "$scan_root/scripts/fixtures/*" -not -path "$scan_root/fixtures/*" -not -name "*.case.sh" -not -path "$scan_root/.claude/${PACKAGE_FAMILY_NAME:-singlefs-ai-sop}/*")
+EXCLUDED_PATH_ARGUMENTS=(-not -path "$scan_root/.git/*" -not -path "$scan_root/scripts/fixtures/*" -not -path "$scan_root/fixtures/*" -not -name "*.case.sh" -not -path "$scan_root/.claude/${PACKAGE_FAMILY_NAME:-singlefs-ai-sop}/*")
 while IFS= read -r scanned_file; do
   relative_path="${scanned_file#"$scan_root"/}"
   checked_script_count=$((checked_script_count+1))
@@ -183,7 +244,7 @@ while IFS= read -r scanned_file; do
   fi
 
   # ── S5 rm -rf 作用在变量路径上，没有空值守卫 ─────────────
-  if matched_lines="$(grep -nE "$S5_RECURSIVE_RM_PATTERN" "$scanned_file" | grep -vE '^[0-9]+:[[:space:]]*#' || true)"; [[ -n "$matched_lines" ]]; then
+  if matched_lines="$(awk "$S5_CONTINUATION_JOIN_PROGRAM" "$scanned_file" | grep -nE "$S5_RECURSIVE_RM_PATTERN" | grep -vE '^[0-9]+:[[:space:]]*#' || true)"; [[ -n "$matched_lines" ]]; then
     while IFS= read -r matched_line; do
       # 行内逐个参数看有没有没守卫的。不用 `| head -1`：head 会让上游 grep 拿 SIGPIPE，pipefail 下整条管道退 141。
       rm_segments="$(printf '%s\n' "${matched_line#*:}" | grep -oE "${S5_RECURSIVE_RM_PATTERN}[^;&|]*" || true)"
@@ -238,15 +299,26 @@ while IFS= read -r scanned_file; do
   fi
 
   # ── S7 pipefail 下以提前退出的 grep -q 收尾的管道 ───────
-  if grep -qE "$S7_PIPEFAIL_SETTING_PATTERN" "$scanned_file"; then
-    if matched_lines="$(grep -nE "$S7_PIPE_INTO_QUIET_GREP_PATTERN" "$scanned_file" | grep -vE '^[0-9]+:[[:space:]]*#' || true)"; [[ -n "$matched_lines" ]]; then
+  if script_sets_pipefail "$scanned_file"; then
+    if matched_lines="$(awk "$S7_JOINED_LINES_PROGRAM" "$scanned_file" | grep -nE "$S7_PIPE_INTO_QUIET_GREP_PATTERN" | grep -vE '^[0-9]+:[[:space:]]*#' || true)"; [[ -n "$matched_lines" ]]; then
       while IFS= read -r matched_line; do
+        s7_pipe_line="${matched_line#*:}"
+        if [[ "$s7_pipe_line" == *"# $S7_INTENDED_MARKER"* ]]; then
+          s7_intended_reason="${s7_pipe_line##*"# $S7_INTENDED_MARKER"}"; s7_intended_reason="${s7_intended_reason//[[:space:]]/}"
+          (( ${#s7_intended_reason} >= S7_INTENDED_REASON_MINIMUM_CHARACTERS )) && continue
+          bad "$relative_path:${matched_line%%:*}  $S7_INTENDED_MARKER 的理由不到 $S7_INTENDED_REASON_MINIMUM_CHARACTERS 个字（「$s7_intended_reason」），不算豁免"
+          howto "这个记号只给故意复现这个坑的那一行（弄坏开关这类）用，写清为什么非留着它不可，至少 $S7_INTENDED_REASON_MINIMUM_CHARACTERS 个字：" \
+                "<管道>  # $S7_INTENDED_MARKER <理由>（rules/command-safety.md「管道里的退出码不是你想要的那个」）。"
+          failure_count=$((failure_count+1))
+          continue
+        fi
         bad "$relative_path:${matched_line%%:*}  pipefail 下的管道以 grep -q 收尾 —— 命中会被读成没命中"
         say "        $(printf '%s' "${matched_line#*:}" | clip_text 80)"
         howto "grep -q 一命中就退出，前段吃 SIGPIPE，管道整体返回 141，而 if 把它读成「没命中」。" \
               "把前段的输出先落到变量，再对变量判：" \
               "out=\$(前段 || true); if grep -q '模式' <<<\"\$out\"; then …" \
-              "前段是 git show / git diff 时尤其要改：输出越大越容易吃 SIGPIPE（rules/command-safety.md）。"
+              "前段是 git show / git diff 时尤其要改：输出越大越容易吃 SIGPIPE（rules/command-safety.md）。" \
+              "故意留着这个坑的那一行（弄坏开关要复现它），在行尾写 # $S7_INTENDED_MARKER <理由>，至少 $S7_INTENDED_REASON_MINIMUM_CHARACTERS 个字。"
         failure_count=$((failure_count+1))
       done <<< "$matched_lines"
     fi
@@ -411,5 +483,9 @@ say ""
 if [[ $failure_count -gt 0 ]]; then
   bad "shell 纪律检查失败：$failure_count 处（共检查 $checked_script_count 个脚本）"   # gate-lint:summary
   exit 1
+fi
+if [[ $checked_script_count -eq 0 ]]; then
+  warn "一个 .sh 都没扫到（扫了 ${#SCAN_ROOTS[@]} 个目录：${SCAN_ROOTS[*]}），本阶段无对象可判"
+  exit 77
 fi
 ok "shell 纪律检查通过（共 $checked_script_count 个脚本）"

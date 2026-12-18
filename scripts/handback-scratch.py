@@ -20,10 +20,13 @@
   喂给解释器的 heredoc（python3 - <<EOF 这类）正文里的绝对路径；命令里有 mktemp 时，它的输出里的绝对路径。磁盘上现在还在的才算。
   临时目录本身、它下面的 claude-<uid>、Claude Code 按项目与会话分的那几层（含 scratchpad）是大家共用的，不当「下一级也算」的上级。
 认不出的：路径只在变量里、脚本内部建了而调用里没提到的、不带 .git 也没在里面编过的源码副本、调用返回之后才由脱离出去的进程建的。
-说明过为什么不删的不再报：它建好之后，下面几处有一行同时写了它的全路径（后面可以跟 / 或汉字，不能再接路径）与 EXPLANATION_KEYWORDS 里的一个词——
+说明过为什么不删的不再报：它建好之后，下面几处有一行的同一小句里（按 CLAUSE_SEPARATOR_RE 的标点切）同时写了它的全路径
+  （后面可以跟 / 或汉字，不能再接路径）与 EXPLANATION_KEYWORDS 里的一个词（英文按整词认）——
   送达了的交回（结果不是错误；--pending-handback 时还有这一次要交回的那份）；
   --explained-after 那个时刻之后回复里的文字与工具调用的输入（Bash 用 heredoc 写的报告也算；只 du、ls、Read 一下的那几行没有说明词，本来就不算）。
-  只写了路径、当出处引的不算：「在副本 …/repo 上跑的」说的不是它为什么还在。
+  只写了路径、当出处引的不算：「在副本 …/repo 上跑的」说的不是它为什么还在；说明词在别的小句里也不算：
+  「已删 …/repo；没删的：无」「在副本 …/repo 上跑的，日志保留在报告末尾」。
+  Bash 命令里引号括起来的词（"…/带 空格 的 副本"）整个当一个路径。
 
 用法：handback-scratch.py <子 agent 的会话记录> <项目根> [--explained-after <epoch 秒>] [--pending-handback]
   --pending-handback：从 stdin 读 PreToolUse 钩子的 JSON，它的 tool_input 就是这一次要交回的报告。
@@ -61,7 +64,9 @@ ABSOLUTE_PATH_RE = re.compile(r"""(?:^|(?<=[\s=:'"(`,]))(~?/[^\s'"`;|&<>(),*?]+)
 # Bash 命令按这些切成一段一段的简单命令；cd 的效果只在同一条命令里往后传
 COMMAND_SEPARATOR_RE = re.compile(r'&&|\|\||[;|&\n()]')
 SHELL_WORD_RE = re.compile(r"""[^\s'"`<>]+""")
-HEREDOC_START_RE = re.compile(r"""<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1""")
+# 引号括起来的一段与前后挨着的字连成一个词："$dir/a b"、'/tmp/x y'/z
+QUOTED_SHELL_WORD_RE = re.compile(r"""(?:[^\s'"`<>]|'[^'\n]*'|"[^"\n]*")+""")
+QUOTE_PAIR_RE = re.compile(r"'([^']*)'|\"([^\"]*)\"")
 DIRECTORY_CHANGING_COMMANDS = {'cd', 'pushd'}
 # heredoc 喂给这些，正文就是要执行的程序，不是写进文件的内容
 INTERPRETER_NAMES = {'python', 'python3', 'bash', 'sh', 'zsh', 'perl', 'ruby', 'node'}
@@ -72,11 +77,16 @@ DISPATCH_TOOL_NAMES = {'Agent', 'Task'}
 # 说明「为什么还在」的那一行里要有的词（三种语言的仓共用这一份脚本，三种都认；英文不分大小写）
 EXPLANATION_KEYWORDS = ('没删', '未删', '不删', '保留', '留着', '留给', '留下', '不是我建', '不是这个子 agent 建',
                         'not deleted', 'not removed', 'kept', 'keep', 'not mine', '残し', '削除していない', '削除しない', '作っていない')
+# 说明词要与路径在同一小句里：按这些标点切
+CLAUSE_SEPARATOR_RE = re.compile(r'[；;。，,！？!?]')
+EXPLANATION_KEYWORD_RE = re.compile('|'.join(rf'\b{re.escape(keyword)}\b' if keyword.isascii() else re.escape(keyword)
+                                             for keyword in EXPLANATION_KEYWORDS), re.IGNORECASE)
 # 这些字段装的是写进文件的内容或给人看的话，里面的路径是在「说」它，不是在那里干活
 CONTENT_FIELD_NAMES = {'content', 'old_string', 'new_string', 'new_source', 'edits', 'description', 'prompt', 'message'}
 
 
 SESSION_TRANSCRIPT = load_package_module('session_transcript', 'session-transcript.py')
+SHELL_HEREDOC = load_package_module('shell_heredoc', 'shell-heredoc.py')
 
 
 def is_under(path, directory):
@@ -116,7 +126,8 @@ def split_heredocs(command):
     interpreter_bodies = []
     heredoc_delimiter = None
     feeds_interpreter = False
-    for line in command.split('\n'):
+    command_lines = command.split('\n')
+    for line_index, line in enumerate(command_lines):
         if heredoc_delimiter is not None:
             if line.strip() == heredoc_delimiter:
                 heredoc_delimiter = None
@@ -124,13 +135,23 @@ def split_heredocs(command):
                 interpreter_bodies.append(line)
             continue
         kept_lines.append(line)
-        heredoc_start = HEREDOC_START_RE.search(line)
+        heredoc_starts = SHELL_HEREDOC.heredoc_operators(line)
+        heredoc_start = heredoc_starts[0] if heredoc_starts else None
+        # 找不到收尾行的不当 heredoc：当了的话后面各行全当正文去掉，建了什么就一处都认不出了
+        if heredoc_start and SHELL_HEREDOC.closing_line_index(command_lines, line_index + 1, heredoc_start.group(3)) is None:
+            heredoc_start = None
         if heredoc_start:
-            heredoc_delimiter = heredoc_start.group(2)
+            heredoc_delimiter = heredoc_start.group(3)
             segment_before = COMMAND_SEPARATOR_RE.split(line[:heredoc_start.start()])[-1]
             words_before = SHELL_WORD_RE.findall(segment_before)
             feeds_interpreter = bool(words_before) and os.path.basename(words_before[0]) in INTERPRETER_NAMES
     return '\n'.join(kept_lines), '\n'.join(interpreter_bodies)
+
+
+def shell_words(segment):
+    """一段简单命令里的词：引号括起来的一段与前后挨着的字连成一个词，引号去掉。"""
+    return [QUOTE_PAIR_RE.sub(lambda quoted: quoted.group(1) if quoted.group(1) is not None else quoted.group(2), word)
+            for word in QUOTED_SHELL_WORD_RE.findall(segment)]
 
 
 def paths_in_bash_command(command, start_directory):
@@ -138,7 +159,7 @@ def paths_in_bash_command(command, start_directory):
     mentioned = set()
     directory = start_directory
     for segment in COMMAND_SEPARATOR_RE.split(command):
-        words = SHELL_WORD_RE.findall(segment)
+        words = shell_words(segment)
         if not words:
             continue
         if words[0] in DIRECTORY_CHANGING_COMMANDS:
@@ -311,10 +332,17 @@ def candidate_directories(mentioned, project_root, roots, windows):
 
 
 def explains_path(text, path):
-    """有一行同时写了这个全路径（后面可以跟 / 或汉字，不能再接路径：…/work2 与 …/work/sub 都不算 …/work）与一个说明词。"""
+    """有一行的同一小句里同时写了这个全路径（后面可以跟 / 或汉字，不能再接路径：…/work2 与 …/work/sub 都不算 …/work）与一个说明词。
+    路径里自己带的标点（逗号这类）先换掉再切小句，免得把路径切断。"""
     path_pattern = re.compile(re.escape(path) + r'(?!/?[A-Za-z0-9_.-])')
-    return any(path_pattern.search(line) and any(keyword in line.lower() for keyword in EXPLANATION_KEYWORDS)
-               for line in text.splitlines())
+    placeholder = '\x00'
+    for line in text.splitlines():
+        if not path_pattern.search(line):
+            continue
+        for clause in CLAUSE_SEPARATOR_RE.split(path_pattern.sub(placeholder, line)):
+            if placeholder in clause and EXPLANATION_KEYWORD_RE.search(clause.replace(placeholder, ' ')):
+                return True
+    return False
 
 
 def explanations(transcript_path, calls, explained_after, pending_handback_text, now):

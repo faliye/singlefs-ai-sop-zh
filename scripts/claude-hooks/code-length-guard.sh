@@ -21,13 +21,17 @@
 #   code-length-guard.sh --selftest  造一个临时项目，经 bash 走一遍：写成超限的新文件被拒、正好 2000 行放行、已超的文件改短放行、
 #                                    再加长被拒、不是代码文件不管、输入坏了判不了
 HOOK_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$HOOK_DIRECTORY/../lib.sh"
+# 每一次写文件都要过这里：判的那一支只 source preflight.sh 与 claude-hook-lib.sh（lib.sh 一 source 就查 gawk，判的时候用不上），自证那一支再 source lib.sh
+source "$HOOK_DIRECTORY/../preflight.sh"
+source "$HOOK_DIRECTORY/../claude-hook-lib.sh"
 preflight "${BASH_SOURCE[0]}" "$@"; set -- ${PREFLIGHT_ARGUMENTS[@]+"${PREFLIGHT_ARGUMENTS[@]}"}
 JUDGE_SCRIPT="$(cd "$HOOK_DIRECTORY/.." && pwd)/code-length.py"
 
+require_hook_judge_script "$JUDGE_SCRIPT"
 if [[ "${1:-}" != "--selftest" ]]; then
   exec python3 "$JUDGE_SCRIPT" --hook
 fi
+source "$HOOK_DIRECTORY/../lib.sh"
 
 selftest_directory="$(mktemp -d)"; trap 'rm -rf "${selftest_directory:?}"' EXIT
 project_directory="$selftest_directory/project"

@@ -17,7 +17,10 @@
 
 判据：按「。」「；」「！」「？」与换行切成句子（「」『』“” 与反引号里的标点不切，换行照切）；一句里有借用说法（BORROW_PHRASES），而同一句里既没有 `路径:行号`
   （或路径、「同文件」加「第 N 行」）、
-  也没有原文引用（「」或 "" 里至少 MINIMUM_QUOTE_CHARACTERS 个字，或以 `>` 起头的引用行），也没有「路径 + 反引号里的函数名或标题」⇒ 拒绝。
+  也没有原文引用（「」里至少 MINIMUM_QUOTE_CHARACTERS 个字，"" 里至少 MINIMUM_QUOTE_CHARACTERS + 2 个字、而且不是一个词或一条路径，
+  或这一句以冒号收尾、下一行是 `>` 起头的引用行或围栏），也没有「路径 + 反引号里的函数名或标题」⇒ 拒绝。
+  借用句自己以 `>` 起头不算带了引用：引用行要在它之后。
+  一行以逗号或顿号收尾时，这一句接到下一行：出处写在折下去的那一行里也算同一句。
   围栏（```）里的不判；「」『』“” 与反引号里举的说法不判（「同 `X`」里的反引号照认）。
   转述：一句里有转述说法（RELAY_PHRASES：「它说」「子 agent 查出」「(xx) 说」这类），同一句里没有上面三样出处、也没有一条路径（报告文件）⇒ 拒绝；
     转述的是用户的话（「用户说」「用户要」），同一句里要有「」或引号里至少 MINIMUM_QUOTE_CHARACTERS 个字的原话，或以 `>` 起头的引用行 ⇒ 不然拒绝。
@@ -62,22 +65,30 @@ BREAK_SWITCHES = {
     "language-ignored": "派发提示用了别的语言",
     "split-inside-quotes": "引文里的句号不切句",
     "quoted-examples-read": "「」与反引号里举的说法不判",
+    "own-quote-line-counts": "借用句自己以引用行起头照拒",
+    "single-token-quote-counts": "ASCII 引号里只有一个词不算原文",
+    "fence-after-colon-ignored": "冒号后面紧跟围栏放行",
+    "continuation-ignored": "一句折成两行、出处在第二行放行",
 }
 
 BORROW_PHRASES = re.compile(
-    r"同一?口径|口径(?:相同|一致|一样)"
+    r"同一?口径|口径(?:相同|一致|一样)(?![不吗否])"
     r"|照(?:着)?(?!你|自己|现在|原样)[^。；！？\n]{1,40}?(?:那一份|那份|那一套|那套|那一版|那版|的做法|的写法|的取法|的算法)"
     r"|(?:与|和|跟)[^。；！？\n]{1,40}?(?:同一个做法|同样的做法|一样的做法|同一种写法|一样的写法)"
-    r"|(?<![相共不如等大连一合协])同\s*`[^`]{1,60}`"
+    r"|(?<![相共不如等大连一合协赞认])同\s*`[^`]{1,60}`"
 )
 # 转述别人的结论：主语是别的 agent 或别的会话（会话编号照 communication-discipline.md「会话标题开头写编号」的 `(编号)` 写法），
 #   动词是说、报、查出、认为这一类。项目自己给 agent 起的角色名不在这里，转述时写成「子 agent」或会话编号
 RELAY_SUBJECT = r"(?:它|他|她|对方|那边|子\s*agent|subagent|\([0-9a-z]{2,4}\)|（[0-9a-z]{2,4}）)"
-RELAY_PHRASES = re.compile(RELAY_SUBJECT + r"\s*(?:那边|刚才|已经|也)?(?:说|讲|报告?|查出|查到|认为|判断|推断|确认|回复说|交回说|的结论是)")
-# 「等用户说「提交」再抬」这类说以后的条件的不认
-USER_RELAY_PHRASES = re.compile(r"(?<![等待])用户(?:刚才|已经|也|明确)?(?:说|讲|要求|要|让|定了|原话)")
+# 动词后面接着这些字的不是在转述结论：「它报错」「它说明了」「它判断不了」「对方确认之前」「报告写进 …」（报告是名词）
+RELAY_VERB_NOT_RELAYING = r"(?!错|明|不了|不出|之前|写|里|中|放|存|路径|文件)"
+RELAY_PHRASES = re.compile(RELAY_SUBJECT + r"\s*(?:那边|刚才|已经|也)?(?:说|讲|报告|报(?!告)|查出|查到|认为|判断|推断|确认|回复说|交回说|的结论是)" + RELAY_VERB_NOT_RELAYING)
+# 「等用户说「提交」再抬」这类说以后的条件的不认；「用户要有」「用户要是」「用户说明文档」不是转述
+USER_RELAY_PHRASES = re.compile(r"(?<![等待])用户(?:刚才|已经|也|明确)?(?:说|讲|要求|要|让|定了|原话)(?![有是明])")
 LINE_REFERENCE = re.compile(r"[\w.@/-]+\.[A-Za-z0-9]+:[0-9]+|[\w.@-]*/[\w.@/-]+:[0-9]+")
-QUOTED_ORIGINAL = re.compile(rf"「[^」]{{{MINIMUM_QUOTE_CHARACTERS},}}」|\"[^\"]{{{MINIMUM_QUOTE_CHARACTERS + 2},}}\"|“[^”]{{{MINIMUM_QUOTE_CHARACTERS},}}”")
+# ASCII 双引号里是一个词或一条路径（"abcdefgh"）的不算原文
+QUOTED_ORIGINAL = re.compile(rf"「[^」]{{{MINIMUM_QUOTE_CHARACTERS},}}」|\"(?![A-Za-z0-9_.@/:-]+\")[^\"]{{{MINIMUM_QUOTE_CHARACTERS + 2},}}\"|“[^”]{{{MINIMUM_QUOTE_CHARACTERS},}}”")
+SINGLE_TOKEN_QUOTED_ORIGINAL = re.compile(rf"「[^」]{{{MINIMUM_QUOTE_CHARACTERS},}}」|\"[^\"]{{{MINIMUM_QUOTE_CHARACTERS + 2},}}\"|“[^”]{{{MINIMUM_QUOTE_CHARACTERS},}}”")
 BLOCK_QUOTE_LINE = re.compile(r"^\s*>")
 CHINESE_LINE_NUMBER = re.compile(r"第\s*[0-9]+(?:\s*[–—-]\s*[0-9]+)?\s*行")
 SAME_FILE = re.compile(r"同(?:一个?)?文件")
@@ -87,6 +98,10 @@ SENTENCE_SPLIT = re.compile(r"(?<=[。；！？\n])")
 SENTENCE_ENDINGS = "。；！？"
 OPENING_QUOTES = {"「": "」", "『": "』", "“": "”"}
 FENCE_LINE = re.compile(r"^\s*(```|~~~)")
+# 围栏整段在判的文字里换成这一行：保住「冒号收尾、下一行是围栏」这个位置，围栏里的字不判
+FENCE_PLACEHOLDER = "\x00围栏"
+# 以这些字收尾的一行，这一句还没说完，接到下一行
+CONTINUED_LINE_ENDINGS = ("，", ",", "、")
 
 LISTED_LANGUAGE_LINES = 8
 RELAY_REMEDY = (
@@ -162,6 +177,33 @@ def phrase_text(sentence: str) -> str:
     return "".join(kept_characters)
 
 
+def quoted_original(text: str) -> bool:
+    pattern = SINGLE_TOKEN_QUOTED_ORIGINAL if break_switch() == "single-token-quote-counts" else QUOTED_ORIGINAL
+    if pattern.search(text):
+        return True
+    # 借用句自己以 `>` 起头不算：引用行要在它之后（quoted_next_line）
+    return break_switch() == "own-quote-line-counts" and bool(BLOCK_QUOTE_LINE.search(text))
+
+
+def quoted_next_line(sentence: str, following_sentence: str) -> bool:
+    """这一句以冒号收尾，下一行是 `>` 起头的引用行，或者是围栏。"""
+    if not sentence.rstrip().endswith(("：", ":")):
+        return False
+    if BLOCK_QUOTE_LINE.match(following_sentence):
+        return True
+    return following_sentence.startswith(FENCE_PLACEHOLDER) and break_switch() != "fence-after-colon-ignored"
+
+
+def continued_sentence(sentences: list, index: int):
+    """(这一句连同折下去的几行, 之后的那一句)：一行以 CONTINUED_LINE_ENDINGS 收尾时，这一句接到下一行。"""
+    sentence = sentences[index]
+    while break_switch() != "continuation-ignored" and sentence.endswith("\n") and sentence.rstrip().endswith(CONTINUED_LINE_ENDINGS) \
+            and index + 1 < len(sentences):
+        index += 1
+        sentence += sentences[index]
+    return sentence, sentences[index + 1] if index + 1 < len(sentences) else ""
+
+
 def has_evidence(sentence: str, whole_text: str) -> bool:
     judged_text = whole_text if break_switch() == "whole-text-evidence" else sentence
     if break_switch() != "line-reference-ignored" and LINE_REFERENCE.search(judged_text):
@@ -169,7 +211,7 @@ def has_evidence(sentence: str, whole_text: str) -> bool:
     if break_switch() != "line-reference-ignored" and CHINESE_LINE_NUMBER.search(judged_text) \
             and (FILE_PATH.search(judged_text) or SAME_FILE.search(judged_text)):
         return True
-    if break_switch() != "quote-ignored" and (QUOTED_ORIGINAL.search(judged_text) or BLOCK_QUOTE_LINE.search(judged_text)):
+    if break_switch() != "quote-ignored" and quoted_original(judged_text):
         return True
     return bool(FILE_PATH.search(judged_text) and BACKTICK_ANCHOR.search(judged_text))
 
@@ -181,11 +223,10 @@ def unsupported_relay_sentences(text: str) -> list:
     judged_text = unfenced_text(text)
     sentences = split_sentences(judged_text)
     unsupported = []
-    for sentence_index, sentence in enumerate(sentences):
-        following_sentence = sentences[sentence_index + 1] if sentence_index + 1 < len(sentences) else ""
-        phrase_sentence = phrase_text(sentence)
-        quoted_next = sentence.rstrip().endswith(("：", ":")) and BLOCK_QUOTE_LINE.match(following_sentence)
-        has_quote = bool(QUOTED_ORIGINAL.search(sentence) or BLOCK_QUOTE_LINE.search(sentence) or quoted_next)
+    for sentence_index in range(len(sentences)):
+        sentence, following_sentence = continued_sentence(sentences, sentence_index)
+        phrase_sentence = phrase_text(sentences[sentence_index])
+        has_quote = quoted_original(sentence) or quoted_next_line(sentence, following_sentence)
         if USER_RELAY_PHRASES.search(phrase_sentence):
             if not (has_quote and break_switch() != "user-quote-ignored"):
                 unsupported.append(sentence.strip())
@@ -209,6 +250,8 @@ def unfenced_text(text: str) -> str:
     for line_text in text.split("\n"):
         if FENCE_LINE.match(line_text):
             inside_fence = not inside_fence
+            if inside_fence:
+                kept_lines.append(FENCE_PLACEHOLDER)
             continue
         if not inside_fence:
             kept_lines.append(line_text)
@@ -219,14 +262,16 @@ def unsupported_borrow_sentences(text: str) -> list:
     judged_text = unfenced_text(text)
     sentences = split_sentences(judged_text)
     unsupported = []
-    for sentence_index, sentence in enumerate(sentences):
-        if not BORROW_PHRASES.search(phrase_text(sentence)) or has_evidence(sentence, judged_text):
+    for sentence_index in range(len(sentences)):
+        if not BORROW_PHRASES.search(phrase_text(sentences[sentence_index])):
             continue
-        # 以冒号收尾、下一行是 `>` 引用行的，原文就在紧跟着的那一行
-        following_sentence = sentences[sentence_index + 1] if sentence_index + 1 < len(sentences) else ""
-        if sentence.rstrip().endswith(("：", ":")) and BLOCK_QUOTE_LINE.match(following_sentence) and break_switch() != "quote-ignored":
+        sentence, following_sentence = continued_sentence(sentences, sentence_index)
+        if has_evidence(sentence, judged_text):
             continue
-        unsupported.append(sentence.strip())
+        # 以冒号收尾、下一行是 `>` 引用行或围栏的，原文就在紧跟着的那一行
+        if quoted_next_line(sentence, following_sentence) and break_switch() != "quote-ignored":
+            continue
+        unsupported.append(sentences[sentence_index].strip())
     return unsupported
 
 
@@ -285,6 +330,8 @@ SELFTEST_CASES = (
     ("出处在别的句子里照样拒", "先读 scripts/mutation/rows.py:3241。取名与那边同一口径。", 1),
     ("同文件加行号放行", "照同文件 `base-fingerprint` 第 1418–1419 行的写法补出路。", 0),
     ("没有借用说法放行", "把 scripts/a.py 的超时改成 30 秒，跑完报数。", 0),
+    ("要对方去核口径一致不一致放行", "核对两个脚本的口径一致不一致，把不一致的列出来。", 0),
+    ("赞同某个选项不是借用放行", "我赞同 `--force` 这个选项留着。", 0),
     ("验收里的两样相比不算借用", "验收：模型与实现逐项相同，改动与现状一致。", 0),
     ("照对方自己的写法不算借用", "交回记进调度记录（照你现在的写法）。", 0),
     ("说了内容也要带出处", "长度 0 的 discard 与后端同一口径——长度 0 不记一步。", 1),
@@ -292,6 +339,14 @@ SELFTEST_CASES = (
     ("引文里的句号不切句", "照门禁库那一份办：「限定名取到 crate 为止。不带模块路径」。", 0),
     ("「」与反引号里举的说法不判", "「同一口径」与 `同一口径` 这两种说法都要带出处。", 0),
     ("没闭合的引号到换行为止，下一行照判", "照「门禁库那一份办\n超时同一口径。", 1),
+    ("借用句自己以引用行起头照拒", "> 取名与门禁库同一口径。", 1),
+    ("借用句之后的引用行放行", "取名与门禁库同一口径：\n> 限定名取到 crate 为止\n", 0),
+    ("ASCII 引号里只有一个词不算原文", "取名与门禁库同一口径 \"abcdefgh\"。", 1),
+    ("ASCII 引号里的整句原文放行", "取名与门禁库同一口径 \"take the qualified name\"。", 0),
+    ("冒号后面紧跟围栏放行", "按照下面的写法补一行：\n```\nhowto \"先跑 --selftest\"\n```\n", 0),
+    ("围栏不紧跟在冒号之后照拒", "按照门禁库的写法补一行。\n```\nhowto \"先跑 --selftest\"\n```\n", 1),
+    ("一句折成两行、出处在第二行放行", "取名照门禁库那一份办，\n出处是 scripts/mutation/rows.py:3241。", 0),
+    ("两行各成一句、出处在第二行照拒", "取名照门禁库那一份办。\n出处是 scripts/mutation/rows.py:3241。", 1),
 )
 
 
@@ -307,6 +362,13 @@ SELFTEST_EXTRA_CASES = (
     ("转述用户的话、原话里带句号放行", "这次的任务，用户原话：「严格审核仓库中的技能和脚本。 找到矛盾的地方」。", 0, 0),
     ("「」里举的转述说法不判", "「子 agent 查出」这类说法要带出处。", 0, 0),
     ("中文派发夹英文术语放行", "读 scripts/a.py，跑 cargo clippy，报 `other_language_lines` 的行数。", 0, 0),
+    ("它报错、它说明不是转述放行", "脚本跑起来它报错退出，把报错贴回来；读 README，它说明了三种接法。", 0, 0),
+    ("它判断不了、对方确认之前不是转述放行", "这个函数它判断不了空串，补一个分支；对方确认之前不要推。", 0, 0),
+    ("报告当名词不是转述放行", "子 agent 报告写进草稿目录。", 0, 0),
+    ("用户要有、用户要是、用户说明不是转述放行", "每个用户要有自己的目录；如果用户要是没回，先读用户说明文档。", 0, 0),
+    ("它报告的结论照判", "它报告缓存目录混了两份。", 1, 0),
+    ("转述句自己以引用行起头照判", "> 子 agent 查出缓存目录混了两份。", 1, 0),
+    ("转述折成两行、报告路径在第二行放行", "子 agent 查出缓存目录混了两份，\n见 reports/cache/result.md 第 3 节。", 0, 0),
 )
 
 

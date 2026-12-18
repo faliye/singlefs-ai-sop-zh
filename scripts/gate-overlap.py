@@ -21,7 +21,7 @@
   - 门禁阶段「门禁查重」：相对 GATE_DIFF_BASE（gate.sh 导出它；单跑时按 lib.sh 的 diff_base 现算）。
   - 收工钩子（--touched-by <会话记录>）：相对这个会话开始之前的最后一个提交（取会话记录里最早的时间戳），
     而且只判这个会话自己写过的文件——Write / Edit 类工具的 file_path，或 Bash 里写入的目标
-    （重定向、tee、cp / mv / install / ln 的目标、touch、sed -i、git mv；跟着 cd 走）。
+    （重定向、tee、cp / mv / install / ln 的目标与 -t 目录、touch、dd of=、sed -i、git mv；跟着 cd 走）。
     认不出的写法：路径拼在变量里、python 或别的解释器里写文件。这些由门禁阶段兜底。
 
 「门禁」：本包 gate.sh 里以 $SCRIPTS_DIRECTORY/<名> 调的脚本；项目登记的门禁目录下的阶段（默认 .claude/gate.d/），两种形态过渡期并存：
@@ -97,8 +97,16 @@ SHELL_SEPARATORS = {';', '&&', '||', '|', '|&', '&', '(', ')', ';;'}
 OUTPUT_REDIRECTIONS = {'>', '>>', '>|', '&>', '&>>'}
 OTHER_REDIRECTIONS = {'<', '<<', '<<<', '<<-', '<>', '>&', '<&', '2>&', '&>&'}
 COMMAND_PREFIXES = {'sudo', 'env', 'command', 'exec', 'nohup', 'time'}
-OPTIONS_TAKING_A_VALUE = {'-m', '-o', '-g', '-t', '-S', '--mode', '--owner', '--group', '--suffix', '--target-directory'}
-HEREDOC_START_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+# 带值的选项按命令各列：同一个字母在不同命令里意思不同（install -m 带权限值，touch -m 不带值，后面跟的是文件名）
+COPYING_OPTIONS_TAKING_A_VALUE = {'-t', '-S', '--target-directory', '--suffix'}
+OPTIONS_TAKING_A_VALUE_BY_COMMAND = {
+    'touch': {'-d', '-r', '-t', '--date', '--reference'},
+    'cp': COPYING_OPTIONS_TAKING_A_VALUE,
+    'mv': COPYING_OPTIONS_TAKING_A_VALUE,
+    'ln': COPYING_OPTIONS_TAKING_A_VALUE,
+    'install': COPYING_OPTIONS_TAKING_A_VALUE | {'-m', '-o', '-g', '--mode', '--owner', '--group'},
+    'sed': {'-e', '-f', '-l', '--expression', '--file', '--line-length'},
+}
 
 
 class CannotJudge(Exception):
@@ -113,6 +121,7 @@ class CannotJudge(Exception):
 HOOK_REGISTRATIONS = load_package_module('hook_registrations', 'hook-registrations.py')
 # 读会话记录只在 session-transcript.py 一处，收工钩子 handback-scratch-check.sh 调的 handback-scratch.py 也用它
 SESSION_TRANSCRIPT = load_package_module('session_transcript', 'session-transcript.py')
+SHELL_HEREDOC = load_package_module('shell_heredoc', 'shell-heredoc.py')
 tool_uses_in_transcript = SESSION_TRANSCRIPT.tool_uses_in_transcript
 
 
@@ -435,28 +444,69 @@ def session_start_base(project_root, transcript_path):
     return last_commit_before_session if last_commit_before_session_run.returncode == 0 and last_commit_before_session else EMPTY_TREE
 
 
+# git diff 头里的路径：带空格的后面补一个制表符；带引号、反斜杠、控制字符的整个加双引号，里面按 C 的写法转义（八进制是 UTF-8 的字节）
+def path_in_diff_header(written_path):
+    written_path = written_path.rstrip('\t')
+    if not (len(written_path) >= 2 and written_path.startswith('"') and written_path.endswith('"')):
+        return written_path
+    escaped_bytes = bytearray()
+    simple_escapes = {'n': 10, 't': 9, '"': 34, '\\': 92, 'a': 7, 'b': 8, 'f': 12, 'r': 13, 'v': 11}
+    inner_text = written_path[1:-1]
+    position = 0
+    while position < len(inner_text):
+        character = inner_text[position]
+        if character == '\\' and position + 1 < len(inner_text):
+            following = inner_text[position + 1]
+            octal_digits = inner_text[position + 1:position + 4]
+            if len(octal_digits) == 3 and all(digit in '01234567' for digit in octal_digits):
+                escaped_bytes.append(int(inner_text[position + 1:position + 4], 8))
+                position += 4
+                continue
+            escaped_bytes.append(simple_escapes.get(following, ord(following)))
+            position += 2
+            continue
+        escaped_bytes.extend(character.encode('utf-8'))
+        position += 1
+    return escaped_bytes.decode('utf-8', errors='replace')
+
+
 def changed_lines_by_path(project_root, diff_base, pathspecs):
-    """相对 diff_base 各文件加进来的行号（相对仓根的路径 → 行号集合），以及新加的文件。"""
+    """相对 diff_base 各文件加进来的行号（相对仓根的路径 → 行号集合），以及新加的文件。
+    前缀写死 a/、b/：用户配了 diff.mnemonicPrefix 或 diff.noprefix 时 git 默认的前缀会变。
+    「+++ 」只在 diff --git 之后、第一个 @@ 之前认：-U0 下以「++ 」起头的新加行也显示成「+++ …」。"""
     added_lines = {}
-    diff_text = run_git(project_root, 'diff', '--relative', '--no-color', '--no-ext-diff', '-M', '-U0',
-                        diff_base, '--', *pathspecs).stdout
+    diff_run = run_git(project_root, 'diff', '--relative', '--no-color', '--no-ext-diff', '-M', '-U0',
+                       '--src-prefix=a/', '--dst-prefix=b/', diff_base, '--', *pathspecs)
+    if diff_run.returncode != 0:
+        raise CannotJudge(f'git diff 相对 {diff_base} 取不出改动：{diff_run.stderr.strip()}',
+                          '单跑那条 git diff 看它报什么；基准不对就设 GATE_DIFF_BASE=<提交> 再跑。')
     current_path = None
-    for line in diff_text.splitlines():
-        if line.startswith('+++ '):
-            diff_target_path = line[len('+++ '):]
+    in_file_header = False
+    for line in diff_run.stdout.splitlines():
+        if line.startswith('diff --git '):
+            current_path, in_file_header = None, True
+            continue
+        if in_file_header and line.startswith('+++ '):
+            diff_target_path = path_in_diff_header(line[len('+++ '):])
             current_path = None if diff_target_path == '/dev/null' else (diff_target_path[len('b/'):] if diff_target_path.startswith('b/') else diff_target_path)
             if current_path is not None:
                 added_lines.setdefault(current_path, set())
             continue
         hunk_header = re.match(r'^@@ -\S+ \+(\d+)(?:,(\d+))? @@', line)
-        if hunk_header and current_path is not None:
-            hunk_start_line_number = int(hunk_header.group(1))
-            added_line_count = int(hunk_header.group(2)) if hunk_header.group(2) is not None else 1
-            added_lines[current_path].update(range(hunk_start_line_number, hunk_start_line_number + added_line_count))
-    new_paths = set(run_git(project_root, 'diff', '--relative', '--name-only', '--diff-filter=A', '-M',
-                            diff_base, '--', *pathspecs).stdout.splitlines())
-    for untracked_path in run_git(project_root, 'ls-files', '--others', '--exclude-standard', '--',
-                                  *pathspecs).stdout.splitlines():
+        if hunk_header:
+            in_file_header = False
+            if current_path is not None:
+                hunk_start_line_number = int(hunk_header.group(1))
+                added_line_count = int(hunk_header.group(2)) if hunk_header.group(2) is not None else 1
+                added_lines[current_path].update(range(hunk_start_line_number, hunk_start_line_number + added_line_count))
+    new_paths_run = run_git(project_root, 'diff', '--relative', '--name-only', '-z', '--diff-filter=A', '-M',
+                            diff_base, '--', *pathspecs)
+    untracked_run = run_git(project_root, 'ls-files', '-z', '--others', '--exclude-standard', '--', *pathspecs)
+    for listing_run in (new_paths_run, untracked_run):
+        if listing_run.returncode != 0:
+            raise CannotJudge(f'git 列不出新加的文件：{listing_run.stderr.strip()}', '单跑 git diff --name-only 与 git ls-files --others 看它报什么。')
+    new_paths = {path for path in new_paths_run.stdout.split('\0') if path}
+    for untracked_path in (path for path in untracked_run.stdout.split('\0') if path):
         new_paths.add(untracked_path)
         line_count = len(read_lines(os.path.join(project_root, untracked_path)))
         added_lines[untracked_path] = set(range(1, line_count + 1))
@@ -493,12 +543,17 @@ def bash_write_targets(command, project_root):
         return os.path.normpath(expanded if os.path.isabs(expanded) else os.path.join(current_directory, expanded))
 
     heredoc_delimiter = None
-    for line in command.split('\n'):
+    command_lines = command.split('\n')
+    for line_index, line in enumerate(command_lines):
         if heredoc_delimiter is not None:
             if line.strip() == heredoc_delimiter:
                 heredoc_delimiter = None
             continue
-        heredoc_start = HEREDOC_START_RE.search(line)
+        heredoc_starts = SHELL_HEREDOC.heredoc_operators(line)
+        heredoc_start = heredoc_starts[0] if heredoc_starts else None
+        # 找不到收尾行的不当 heredoc：当了的话后面各行全当正文跳过，写到哪就一处都认不出了
+        if heredoc_start and SHELL_HEREDOC.closing_line_index(command_lines, line_index + 1, heredoc_start.group(3)) is None:
+            heredoc_start = None
         try:
             words = shell_words(line)
         except ValueError:
@@ -534,20 +589,32 @@ def bash_write_targets(command, project_root):
                 command_name, command_arguments = 'mv', command_arguments[1:]
             operands = []
             options = []
-            skip_next = False
+            target_directory_word = None
+            options_taking_a_value = OPTIONS_TAKING_A_VALUE_BY_COMMAND.get(command_name, set())
+            option_waiting_for_value = None
             for word in command_arguments:
-                if skip_next:
+                if option_waiting_for_value is not None:
                     options.append(word)
-                    skip_next = False
+                    if option_waiting_for_value in ('-t', '--target-directory') and command_name in ('cp', 'mv', 'install', 'ln'):
+                        target_directory_word = word
+                    option_waiting_for_value = None
+                elif word.startswith('--target-directory=') and command_name in ('cp', 'mv', 'install', 'ln'):
+                    options.append(word)
+                    target_directory_word = word.split('=', 1)[1]
                 elif word.startswith('-') and word != '-':
                     options.append(word)
-                    skip_next = word in OPTIONS_TAKING_A_VALUE
+                    option_waiting_for_value = word if word in options_taking_a_value else None
                 else:
                     operands.append(word)
             if command_name == 'cd':
                 current_directory = resolve_path_word(operands[0]) if operands else project_root
             elif command_name in ('tee', 'touch'):
                 write_targets.update(resolve_path_word(operand) for operand in operands)
+            elif command_name == 'dd':
+                write_targets.update(resolve_path_word(operand[len('of='):]) for operand in operands if operand.startswith('of='))
+            elif command_name in ('cp', 'mv', 'install', 'ln') and target_directory_word is not None:
+                destination = resolve_path_word(target_directory_word)
+                write_targets.update(os.path.join(destination, os.path.basename(source)) for source in operands)
             elif command_name in ('cp', 'mv', 'install', 'ln') and len(operands) >= 2:
                 destination_word = operands[-1]
                 destination = resolve_path_word(destination_word)
@@ -559,7 +626,7 @@ def bash_write_targets(command, project_root):
                 has_script_option = any(option in ('-e', '-f') or option.startswith('--expression') for option in options)
                 write_targets.update(resolve_path_word(operand) for operand in (operands if has_script_option else operands[1:]))
         if heredoc_start:
-            heredoc_delimiter = heredoc_start.group(2)
+            heredoc_delimiter = heredoc_start.group(3)
     return write_targets
 
 
